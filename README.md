@@ -11,6 +11,8 @@
 - 点击播放队列中的曲目直接点播并立即显示当前曲目
 - 状态轮询：正常 0.2 秒一次；操作后 3 秒内每 0.08 秒快速刷新
 - 封面、曲名、歌手、专辑、进度、时长、音量等状态
+- 自动导出播放列表快照到 HA 配置目录 `eversolo_playlist/`：队列、
+  当前曲目或播放状态变化时自动更新，供其他程序读取
 
 ## 安装
 
@@ -53,6 +55,27 @@
   需要手动按电源键；Gen2 等支持 WOL 的机型可使用开机按钮。
 - 已在 DMP-A6（固件 v1.6.40）上验证：播放队列点播、播放/暂停、
   每页 10 首分页、关机、状态码 `3=播放` / `4=暂停` / `0=开机就绪`。
+
+## 播放列表自动导出
+
+集成轮询 `getState` 时，一旦发现以下任一变化，就会在后台重新获取完整队列并刷新
+`<HA配置目录>/eversolo_playlist/`，不需要手动操作或使用外部脚本：
+
+- `playQueueChangedTime` / `updateQueue` 变化（播放队列增删、重排）
+- 当前曲目 `playingMusic.id` 变化
+- 播放状态变化（播放 / 暂停 / 待机）
+
+导出文件（字段参照 Home Assistant 实体状态属性）：
+
+- `playlist.json`：完整 JSON（设备、队列、播放状态、曲目属性、原始数据）
+- `playlist.jsonl`：每行一首曲目 JSON
+- `playlist.txt` / `tracks/*.txt`：`key: value` 属性文本
+- `current_state.txt`：当前播放状态与曲目属性
+- `raw_getState.json` / `raw_getPlayQueue.json`：原始 API 返回
+
+曲目属性包含 `media_content_id`、`media_content_type`、`media_duration`、
+`media_position`、`media_title`、`media_artist`、`media_album_name`、
+`entity_picture`、`active`、`music_id`、`music_type` 等。
 
 ## 反馈
 

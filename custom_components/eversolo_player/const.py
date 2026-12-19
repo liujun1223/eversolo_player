@@ -28,6 +28,9 @@ STATE_LOADING = 0
 # 播放队列每页条数 (Home Assistant 媒体浏览器分页)
 PLAYLIST_PAGE_SIZE = 10
 
+# 自动导出的播放列表快照目录 (位于 Home Assistant 配置目录下)
+PLAYLIST_EXPORT_DIR = "eversolo_playlist"
+
 # ----- MusicControl API -----
 
 # 状态查询

@@ -1,5 +1,9 @@
 """pytest 全局配置：加载 Home Assistant 测试插件，并允许加载 custom_components 里的集成."""
+from collections.abc import Iterator
+from pathlib import Path
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -18,3 +22,15 @@ def auto_enable_custom_integrations(request):
         yield enable_custom_integrations
     else:
         yield
+
+
+@pytest.fixture
+def work_tmp_path() -> Iterator[Path]:
+    """在仓库内创建可写临时目录 (Windows 沙箱的 pytest tmp_path 可能无权限)."""
+    path = Path(
+        tempfile.mkdtemp(prefix="_eversolo_tmp_", dir=Path(__file__).resolve().parent)
+    )
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)

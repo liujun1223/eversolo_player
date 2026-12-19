@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 import logging
+from pathlib import Path
 import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -28,12 +29,14 @@ from . import EversoloPlayer, EversoloPlayerConfigEntry
 from .const import (
     DOMAIN,
     PLAY_MODE_SEQUENTIAL,
+    PLAYLIST_EXPORT_DIR,
     PLAYLIST_PAGE_SIZE,
     STATE_LOADING,
     STATE_PAUSED,
     STATE_PLAYING,
     STATE_STOPPED,
 )
+from .playlist_export import write_playlist_export
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -200,6 +203,10 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._power_off_until = 0.0
         self._failed_polls = 0
         self._last_written_signature: tuple[Any, ...] | None = None
+        self._playlist_export_signature: tuple[Any, ...] | None = None
+        self._playlist_export_retry_after = 0.0
+        self._playlist_export_task: asyncio.Task[None] | None = None
+        self._playlist_export_lock = asyncio.Lock()
         # music_id -> 曲目信息缓存, 供点击播放时立即显示标题/封面
         self._track_cache: dict[int, dict[str, Any]] = {}
 
@@ -222,6 +229,9 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._waking_until = 0.0
         self._power_off_until = 0.0
         self._failed_polls = 0
+        if self._playlist_export_task is not None and not self._playlist_export_task.done():
+            self._playlist_export_task.cancel()
+        self._playlist_export_task = None
 
     def _schedule_next_poll(self, delay: float | None = None) -> None:
         """Schedule the next state refresh."""
@@ -263,6 +273,56 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             self._fast_poll_until, time.monotonic() + _FAST_POLL_WINDOW_SECONDS
         )
         self._schedule_next_poll(delay)
+
+    def _maybe_schedule_playlist_export(self, data: dict[str, Any]) -> None:
+        """Keep the on-disk playlist snapshot in sync with the fetched state."""
+        hass = getattr(self, "hass", None)
+        if hass is None or not hasattr(hass, "async_create_task"):
+            return
+        playing = data.get("playingMusic") or {}
+        signature = (
+            data.get("playQueueChangedTime"),
+            data.get("updateQueue"),
+            playing.get("id"),
+            data.get("state"),
+        )
+        if signature == self._playlist_export_signature:
+            return
+        if time.monotonic() < self._playlist_export_retry_after:
+            return
+        self._playlist_export_signature = signature
+        self._playlist_export_task = hass.async_create_task(
+            self._async_export_playlist(signature, data)
+        )
+
+    async def _async_export_playlist(
+        self, signature: tuple[Any, ...], state: dict[str, Any]
+    ) -> None:
+        """Fetch the full queue in the background and rewrite the snapshot folder."""
+        async with self._playlist_export_lock:
+            queue = await self._device.get_play_queue(start=0, count=-1)
+            if queue is None:
+                if self._playlist_export_signature == signature:
+                    self._playlist_export_signature = None
+                self._playlist_export_retry_after = time.monotonic() + 5.0
+                _LOGGER.warning("自动导出播放列表失败: 无法获取播放队列")
+                return
+            try:
+                directory = Path(self.hass.config.path(PLAYLIST_EXPORT_DIR))
+                document = await self.hass.async_add_executor_job(
+                    write_playlist_export, directory, state, queue
+                )
+            except OSError as err:
+                if self._playlist_export_signature == signature:
+                    self._playlist_export_signature = None
+                self._playlist_export_retry_after = time.monotonic() + 5.0
+                _LOGGER.warning("自动导出播放列表失败: %s", err)
+                return
+            _LOGGER.debug(
+                "已自动更新播放列表快照: %s 首 -> %s",
+                len(document["items"]),
+                directory,
+            )
 
     def _state_signature(self) -> tuple[Any, ...]:
         """Return the HA-visible fields used to skip redundant state writes."""
@@ -352,6 +412,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
                 else:
                     self._apply_pending_overlay()
             self._write_state()
+            self._maybe_schedule_playlist_export(data)
 
     @staticmethod
     def _state_matches_pending(data: dict[str, Any], pending: _PendingChange) -> bool:

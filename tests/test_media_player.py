@@ -4,6 +4,7 @@
 
 import asyncio
 import copy
+import json
 from pathlib import Path
 import sys
 import time
@@ -113,7 +114,10 @@ class FakeDevice:
         self, start: int = 0, count: int = 10
     ) -> dict[str, Any]:
         self.queue_calls.append((start, count))
-        items = self.queue[start:] if self.ignore_count else self.queue[start : start + count]
+        if count == -1 or self.ignore_count:
+            items = self.queue[start:]
+        else:
+            items = self.queue[start : start + count]
         return {
             "start": start,
             "count": count,
@@ -182,6 +186,32 @@ def _make_entity(
     if patch_schedule:
         entity._schedule_next_poll = MagicMock()  # type: ignore[method-assign]
     return entity
+
+
+class FakeConfig:
+    """Minimal hass.config with path()."""
+
+    def __init__(self, base: Path) -> None:
+        self.base = base
+
+    def path(self, *parts: str) -> str:
+        return str(self.base.joinpath(*parts))
+
+
+class FakeHass:
+    """Capture tasks and run executor jobs inline for snapshot tests."""
+
+    def __init__(self, base: Path) -> None:
+        self.config = FakeConfig(base)
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    def async_create_task(self, target: Any, *args: Any, **kwargs: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(target)
+        self.tasks.append(task)
+        return task
+
+    async def async_add_executor_job(self, target: Any, *args: Any) -> Any:
+        return target(*args)
 
 
 def _tracks(page: dict[str, Any]) -> list[dict[str, Any]]:
@@ -816,5 +846,73 @@ def test_stale_scheduled_poll_cannot_overwrite_new_timer(
 
         entity._cancel_poll()
         assert entity._unsub_poll is None
+
+    asyncio.run(scenario())
+
+
+def test_poll_auto_exports_and_updates_playlist_folder(
+    work_tmp_path: Path,
+) -> None:
+    """Every queue/state change rewrites the snapshot folder automatically."""
+    device = FakeDevice(
+        _make_queue(25), _make_state(STATE_PAUSED, 777, "Old Song")
+    )
+    device.current["playQueueChangedTime"] = 111
+    device.current["updateQueue"] = 0
+    entity = _make_entity(device)
+    fake_hass = FakeHass(work_tmp_path)
+    entity.hass = fake_hass  # type: ignore[assignment]
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        assert len(fake_hass.tasks) == 1
+        await asyncio.gather(*fake_hass.tasks)
+
+        folder = work_tmp_path / "eversolo_playlist"
+        document = json.loads(
+            (folder / "playlist.json").read_text(encoding="utf-8")
+        )
+        # The snapshot exports the full queue, not just the browsed 10-item page.
+        assert len(document["items"]) == 25
+        assert len(list((folder / "tracks").glob("*.txt"))) == 25
+        assert (folder / "current_state.txt").exists()
+        assert (folder / "playlist.txt").exists()
+        assert (folder / "playlist.jsonl").exists()
+        assert device.queue_calls[-1] == (0, -1)
+
+        # Same queue/playing state: no repeated write.
+        await entity._async_poll_state()
+        assert len(fake_hass.tasks) == 1
+
+        # Queue changed: a new full export is scheduled and files are rewritten.
+        device.queue.append(
+            {**device.queue[-1], "id": 987654, "title": "New Track"}
+        )
+        device.current["playQueueChangedTime"] = 222
+        await entity._async_poll_state()
+        assert len(fake_hass.tasks) == 2
+        await asyncio.gather(fake_hass.tasks[-1])
+        document = json.loads(
+            (folder / "playlist.json").read_text(encoding="utf-8")
+        )
+        assert len(document["items"]) == 26
+        assert document["items"][-1]["media_title"] == "New Track"
+        assert len(list((folder / "tracks").glob("*.txt"))) == 26
+
+        # Active track/state change also refreshes the snapshot.
+        device.current["playingMusic"]["id"] = 987654
+        device.current["playingMusic"]["title"] = "New Track"
+        device.current["state"] = STATE_PLAYING
+        await entity._async_poll_state()
+        assert len(fake_hass.tasks) == 3
+        await asyncio.gather(fake_hass.tasks[-1])
+        document = json.loads(
+            (folder / "playlist.json").read_text(encoding="utf-8")
+        )
+        assert document["queue"]["active_index"] == 25
+        assert document["items"][25]["active"] is True
+        assert "state: playing" in (folder / "current_state.txt").read_text(
+            encoding="utf-8"
+        )
 
     asyncio.run(scenario())
