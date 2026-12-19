@@ -18,6 +18,29 @@ STATE_NAMES = {
     4: "paused",
 }
 
+PLAYLIST_SOURCE = "Eversolo Queue"
+PLAYLIST_APP_ID = "eversolo_player"
+PLAYLIST_URI = "eversolo://queue"
+
+
+def playlist_identifier(state: dict[str, Any], queue: dict[str, Any]) -> str:
+    """Return a stable identifier for this device's Eversolo play queue."""
+    device = state.get("deviceInfo") or {}
+    mac = (
+        str(device.get("net_mac") or "")
+        .replace(":", "")
+        .replace("-", "")
+        .lower()
+    )
+    queue_id = queue.get("id")
+    if queue_id is None:
+        queue_id = 0
+    if mac:
+        return f"eversolo-{mac}-queue-{queue_id}"
+    name = str(device.get("deviceName") or "player").lower()
+    safe_name = re.sub(r"[^a-z0-9]+", "_", name).strip("_") or "player"
+    return f"eversolo-{safe_name}-queue-{queue_id}"
+
 
 def track_content_id(track: dict[str, Any], index: int) -> str:
     """Return the same eversolo:// URL that the media browser hands to HA."""
@@ -67,8 +90,11 @@ def build_track_attributes(
     index: int,
     state: dict[str, Any],
     exported_at: str,
+    playlist_id: str | None = None,
 ) -> dict[str, Any]:
     """Build the HA-style attributes for one queue entry."""
+    if playlist_id is None:
+        playlist_id = playlist_identifier(state, {"id": 0})
     playing = state.get("playingMusic") or {}
     active = playing.get("id") == track.get("id")
     duration_ms = track.get("duration")
@@ -108,6 +134,11 @@ def build_track_attributes(
         "channels": track.get("channels"),
         "is_lossless": track.get("isLossless"),
         "is_mqa": track.get("isMQA"),
+        "source": PLAYLIST_SOURCE,
+        "app_id": PLAYLIST_APP_ID,
+        "active_queue": playlist_id,
+        "playlist_id": playlist_id,
+        "playlist_uri": PLAYLIST_URI,
     }
 
 
@@ -182,17 +213,32 @@ def build_playlist_document(
     """Build the complete playlist.json document from getState/getPlayQueue."""
     raw_array = queue.get("array") or []
     exported_at = exported_at or datetime.now(UTC).isoformat(timespec="milliseconds")
+    playlist_id = playlist_identifier(state, queue)
     items = [
-        build_track_attributes(track, index, state, exported_at)
+        build_track_attributes(track, index, state, exported_at, playlist_id)
         for index, track in enumerate(raw_array)
     ]
     active_index = next((i for i, item in enumerate(items) if item["active"]), None)
     active_attrs = items[active_index] if active_index is not None else None
     device = state.get("deviceInfo") or {}
     playback = build_current_state(state, active_attrs, exported_at)
+    playback.update(
+        {
+            "source": PLAYLIST_SOURCE,
+            "app_id": PLAYLIST_APP_ID,
+            "active_queue": playlist_id,
+            "playlist_id": playlist_id,
+            "playlist_uri": PLAYLIST_URI,
+            "playlist_name": PLAYLIST_SOURCE,
+        }
+    )
     return {
         "source": "eversolo_player",
         "exported_at": exported_at,
+        "playlist_id": playlist_id,
+        "active_queue": playlist_id,
+        "playlist_uri": PLAYLIST_URI,
+        "playlist_name": PLAYLIST_SOURCE,
         "device": {
             "name": device.get("deviceName"),
             "model": device.get("model"),
@@ -200,7 +246,10 @@ def build_playlist_document(
             "mac": device.get("net_mac"),
         },
         "queue": {
+            "id": queue.get("id"),
             "total": queue.get("total", len(raw_array)),
+            "total_duration_ms": queue.get("totalDuration"),
+            "can_add_playlist": queue.get("canAddPlaylist"),
             "active_index": active_index,
             "active_music_id": (state.get("playingMusic") or {}).get("id"),
             "play_queue_changed_time": state.get("playQueueChangedTime"),

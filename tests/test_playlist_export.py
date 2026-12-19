@@ -82,7 +82,13 @@ def _queue(total: int = 3) -> dict[str, object]:
         _track(-2065022334, "水中花", 1),
         _track(1790071112, "A/B:C", 2),
     ]
-    return {"total": total, "array": tracks[:total]}
+    return {
+        "id": 0,
+        "total": total,
+        "array": tracks[:total],
+        "canAddPlaylist": False,
+        "totalDuration": 5340767,
+    }
 
 
 def test_track_content_id_matches_media_browser() -> None:
@@ -110,6 +116,11 @@ def test_build_track_attributes_matches_ha_field_names() -> None:
     assert attrs["entity_picture"] == "http://art.example/water.jpg"
     assert attrs["music_id"] == -2065022334
     assert attrs["music_type"] == 3
+    assert attrs["source"] == "Eversolo Queue"
+    assert attrs["app_id"] == "eversolo_player"
+    assert attrs["active_queue"] == "eversolo-800a805cffb3-queue-0"
+    assert attrs["playlist_id"] == "eversolo-800a805cffb3-queue-0"
+    assert attrs["playlist_uri"] == "eversolo://queue"
 
     first = build_track_attributes(queue["array"][0], 0, state, "now")  # type: ignore[index]
     assert first["active"] is False
@@ -123,6 +134,9 @@ def test_build_document_marks_active_track_and_playback() -> None:
     )
     assert document["exported_at"] == "2026-12-19T08:00:00+00:00"
     assert document["queue"]["total"] == 3
+    assert document["queue"]["id"] == 0
+    assert document["queue"]["total_duration_ms"] == 5340767
+    assert document["queue"]["can_add_playlist"] is False
     assert document["queue"]["active_index"] == 1
     assert document["queue"]["active_music_id"] == -2065022334
     assert document["playback"]["state"] == "paused"
@@ -133,7 +147,16 @@ def test_build_document_marks_active_track_and_playback() -> None:
         "eversolo://track/-2065022334?type=3&index=1&sort=0"
     )
     assert document["playback"]["volume_level"] == 0.82
+    assert document["playlist_id"] == "eversolo-800a805cffb3-queue-0"
+    assert document["active_queue"] == document["playlist_id"]
+    assert document["playlist_uri"] == "eversolo://queue"
+    assert document["playback"]["source"] == "Eversolo Queue"
+    assert document["playback"]["app_id"] == "eversolo_player"
+    assert document["playback"]["active_queue"] == document["playlist_id"]
     assert [item["active"] for item in document["items"]] == [False, True, False]
+    assert all(
+        item["playlist_id"] == document["playlist_id"] for item in document["items"]
+    )
     assert len(document["raw_queue"]["array"]) == 3
 
 
@@ -191,6 +214,13 @@ def test_write_export_creates_all_files_and_cleans_stale_tracks(
     assert "media_title: 水中花" in (directory / "tracks" / "002 水中花.txt").read_text(
         encoding="utf-8"
     )
+    current_state_text = (directory / "current_state.txt").read_text(encoding="utf-8")
+    assert "source: Eversolo Queue" in current_state_text
+    assert "active_queue: eversolo-800a805cffb3-queue-0" in current_state_text
+    assert "playlist_uri: eversolo://queue" in current_state_text
+    track_text = (directory / "tracks" / "002 水中花.txt").read_text(encoding="utf-8")
+    assert "playlist_id: eversolo-800a805cffb3-queue-0" in track_text
+    assert "app_id: eversolo_player" in track_text
 
     # The queue shrinks; old per-track files must disappear with it.
     write_playlist_export(directory, _state(), _queue(1))

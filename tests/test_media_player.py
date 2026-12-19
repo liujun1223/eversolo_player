@@ -868,7 +868,11 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         export_dir = work_tmp_path / "eversolo_playlist"
         assert attrs["playlist_dir"] == str(export_dir)
         assert attrs["playlist_path"] == str(export_dir / "playlist.json")
+        assert attrs["source"] == "Eversolo Queue"
+        assert attrs["app_id"] == "eversolo_player"
+        assert attrs["playlist_uri"] == "eversolo://queue"
         assert "playlist_updated_at" not in attrs
+        assert "playlist_id" not in attrs
 
         await entity._async_poll_state()
         assert len(fake_hass.tasks) == 1
@@ -890,6 +894,11 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         assert attrs["playlist_updated_at"] == document["exported_at"]
         assert attrs["playlist_total"] == 25
         assert attrs["playlist_active_index"] is None
+        assert attrs["playlist_id"] == document["playlist_id"]
+        assert attrs["active_queue"] == document["playlist_id"]
+        assert attrs["playlist_uri"] == "eversolo://queue"
+        assert attrs["playlist_name"] == "Eversolo Queue"
+        assert document["playlist_id"].startswith("eversolo-")
 
         # Same queue/playing state: no repeated write.
         await entity._async_poll_state()

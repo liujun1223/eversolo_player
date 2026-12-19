@@ -328,6 +328,10 @@ class EversoloMediaPlayer(MediaPlayerEntity):
                 "playlist_updated_at": document["exported_at"],
                 "playlist_total": len(document["items"]),
                 "playlist_active_index": document["queue"]["active_index"],
+                "playlist_id": document["playlist_id"],
+                "active_queue": document["active_queue"],
+                "playlist_uri": document["playlist_uri"],
+                "playlist_name": document["playlist_name"],
             }
             self._write_state()
 
@@ -582,6 +586,9 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         attrs: dict[str, Any] = {
             "playlist_dir": str(export_dir),
             "playlist_path": str(export_dir / "playlist.json"),
+            "source": "Eversolo Queue",
+            "app_id": "eversolo_player",
+            "playlist_uri": "eversolo://queue",
         }
         attrs.update(self._playlist_export_meta)
         return attrs
