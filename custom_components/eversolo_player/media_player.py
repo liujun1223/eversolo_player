@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 import logging
 import time
 from typing import Any
@@ -40,14 +41,24 @@ _LOGGER = logging.getLogger(__name__)
 BROWSE_ROOT = "eversolo://queue"
 TRACK_URI_PREFIX = "eversolo://track/"
 
-# 正常轮询间隔缩短到 1 秒; 发命令后短时间内 0.25 秒快速轮询, 让界面尽快跟上设备
+# 正常轮询 0.2 秒; 发命令后短时间内 0.08 秒快速轮询
+# (设备实测 getState 约 40-60ms, 4-5Hz 本地请求完全可承受)
 _PAGE_SIZE = PLAYLIST_PAGE_SIZE
-_NORMAL_POLL_SECONDS = 1.0
-_FAST_POLL_SECONDS = 0.25
-_FAST_POLL_WINDOW_SECONDS = 5.0
-_FIRST_REFRESH_DELAY_SECONDS = 0.10
+_NORMAL_POLL_SECONDS = 0.2
+_FAST_POLL_SECONDS = 0.08
+_FAST_POLL_WINDOW_SECONDS = 3.0
+_FIRST_REFRESH_DELAY_SECONDS = 0.05
 # 点播/播放暂停后的乐观状态最多保持这么久, 超时后以设备真实状态为准
 _OPTIMISTIC_TIMEOUT_SECONDS = 5.0
+# 开机 (WOL) 后的等待/轮询; 关机命令后确认设备离线的窗口
+_WAKE_POLL_SECONDS = 0.25
+_WAKE_TIMEOUT_SECONDS = 60.0
+_POWER_OFF_TIMEOUT_SECONDS = 6.0
+_POWER_POLL_SECONDS = 0.15
+# 本地设备实测 getState 约 40-60ms; 1 秒超时可避免掉线时一次轮询卡 5 秒
+_POLL_TIMEOUT_SECONDS = 1.0
+# 播放中进度由前端按 position_updated_at 外推, 状态只需每 5 秒校正一次
+_POSITION_REFRESH_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -172,6 +183,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             | MediaPlayerEntityFeature.VOLUME_STEP
             | MediaPlayerEntityFeature.VOLUME_MUTE
             | MediaPlayerEntityFeature.TURN_ON
+            | MediaPlayerEntityFeature.TURN_OFF
             | MediaPlayerEntityFeature.BROWSE_MEDIA
         )
 
@@ -182,7 +194,12 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._poll_lock = asyncio.Lock()
         self._unsub_poll: Callable[[], None] | None = None
         self._polling = False
+        self._poll_generation = 0
         self._fast_poll_until = 0.0
+        self._waking_until = 0.0
+        self._power_off_until = 0.0
+        self._failed_polls = 0
+        self._last_written_signature: tuple[Any, ...] | None = None
         # music_id -> 曲目信息缓存, 供点击播放时立即显示标题/封面
         self._track_cache: dict[int, dict[str, Any]] = {}
 
@@ -196,11 +213,15 @@ class EversoloMediaPlayer(MediaPlayerEntity):
     def _cancel_poll(self) -> None:
         """Stop the poll timer when the entity is removed."""
         self._polling = False
+        self._poll_generation += 1
         if self._unsub_poll is not None:
             self._unsub_poll()
             self._unsub_poll = None
         self._pending = None
         self._fast_poll_until = 0.0
+        self._waking_until = 0.0
+        self._power_off_until = 0.0
+        self._failed_polls = 0
 
     def _schedule_next_poll(self, delay: float | None = None) -> None:
         """Schedule the next state refresh."""
@@ -209,21 +230,32 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             self._unsub_poll = None
         if not self._polling:
             return
+        self._poll_generation += 1
+        generation = self._poll_generation
         if delay is None:
-            delay = (
-                _FAST_POLL_SECONDS
-                if time.monotonic() < self._fast_poll_until
-                else _NORMAL_POLL_SECONDS
-            )
+            now = time.monotonic()
+            if now < self._waking_until:
+                delay = _WAKE_POLL_SECONDS
+            elif now < self._power_off_until:
+                delay = _POWER_POLL_SECONDS
+            elif now < self._fast_poll_until:
+                delay = _FAST_POLL_SECONDS
+            else:
+                delay = _NORMAL_POLL_SECONDS
         self._unsub_poll = async_call_later(
-            self.hass, delay, self._async_scheduled_poll
+            self.hass,
+            delay,
+            partial(self._async_scheduled_poll, generation),
         )
 
-    async def _async_scheduled_poll(self, _now=None) -> None:
+    async def _async_scheduled_poll(self, generation: int, _now=None) -> None:
         """Poll the device and schedule the following refresh."""
+        if generation != self._poll_generation or not self._polling:
+            return
         self._unsub_poll = None
         await self._async_poll_state()
-        self._schedule_next_poll()
+        if generation == self._poll_generation and self._polling:
+            self._schedule_next_poll()
 
     def _kick_fast_poll(self, delay: float = _FIRST_REFRESH_DELAY_SECONDS) -> None:
         """Poll quickly for a short window after a control command."""
@@ -232,24 +264,94 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         )
         self._schedule_next_poll(delay)
 
+    def _state_signature(self) -> tuple[Any, ...]:
+        """Return the HA-visible fields used to skip redundant state writes."""
+        position = self._attr_media_position
+        if position is None:
+            position_key: Any = None
+        elif self._attr_state == MediaPlayerState.PLAYING:
+            # progress can be extrapolated by HA from position_updated_at
+            position_key = int(position // _POSITION_REFRESH_SECONDS)
+        else:
+            position_key = round(position, 1)
+        volume = self._attr_volume_level
+        return (
+            self._attr_state,
+            self._attr_media_title,
+            self._attr_media_artist,
+            self._attr_media_album_name,
+            self._attr_media_image_url,
+            self._attr_media_duration,
+            position_key,
+            round(volume, 4) if isinstance(volume, (int, float)) else volume,
+            self._attr_is_volume_muted,
+            self._attr_media_content_type,
+            self._attr_media_metadata_title,
+        )
+
+    def _write_state(self, *, force: bool = False) -> None:
+        """Write HA state only when visible attributes actually changed."""
+        signature = self._state_signature()
+        if not force and signature == self._last_written_signature:
+            return
+        self._last_written_signature = signature
+        self.async_write_ha_state()
+
     async def _async_poll_state(self, _now=None) -> None:
         """拉取 getState, 合并乐观状态并刷新实体属性."""
         async with self._poll_lock:
-            data = await self._device.get_state()
+            data = await self._device.get_state(timeout=_POLL_TIMEOUT_SECONDS)
+            now = time.monotonic()
             if data is None:
-                self.async_write_ha_state()
+                self._device.available = False
+                self._failed_polls += 1
+                if self._power_off_until:
+                    # 设备不再响应: 关机已确认, 保持 OFF
+                    self._power_off_until = 0.0
+                    self._write_state()
+                    return
+                if self._waking_until:
+                    if now < self._waking_until:
+                        self._write_state()
+                        return
+                    self._waking_until = 0.0
+                    _LOGGER.warning("Wake-on-LAN 超时, 设备仍未上线")
+                    self._apply_off_attributes()
+                    self._write_state()
+                    return
+                if (
+                    self._last_state_data is None
+                    or self._failed_polls >= 2
+                    or self._attr_state == MediaPlayerState.OFF
+                ):
+                    self._apply_off_attributes()
+                self._write_state()
                 return
+
+            self._device.available = True
+            self._failed_polls = 0
+
+            if self._power_off_until:
+                if now < self._power_off_until:
+                    # 设备尚未真正关机, 不回写旧的播放状态 (避免 OFF 闪回)
+                    self._write_state()
+                    return
+                self._power_off_until = 0.0
+                _LOGGER.warning("关机请求后设备仍在线, 以设备实际状态为准")
+
+            if self._waking_until:
+                self._waking_until = 0.0
+                self._fast_poll_until = max(self._fast_poll_until, now + 1.0)
+                _LOGGER.info("艾索洛播放器已网络唤醒")
 
             self._apply_state_data(data)
             pending = self._pending
             if pending is not None:
-                if time.monotonic() >= pending.expires_at or self._state_matches_pending(
-                    data, pending
-                ):
+                if now >= pending.expires_at or self._state_matches_pending(data, pending):
                     self._pending = None
                 else:
                     self._apply_pending_overlay()
-            self.async_write_ha_state()
+            self._write_state()
 
     @staticmethod
     def _state_matches_pending(data: dict[str, Any], pending: _PendingChange) -> bool:
@@ -274,7 +376,8 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         elif state_val == STATE_STOPPED:
             self._attr_state = MediaPlayerState.IDLE
         elif state_val == STATE_LOADING:
-            self._attr_state = self._attr_state or MediaPlayerState.IDLE
+            # DMP-A6 开机/待机就绪后会返回 0, 此时 playOrPause 可开始播放
+            self._attr_state = MediaPlayerState.IDLE
         else:
             self._attr_state = MediaPlayerState.IDLE
 
@@ -378,10 +481,25 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         if self._last_state_data is not None:
             self._apply_state_data(self._last_state_data)
 
+    def _apply_off_attributes(self) -> None:
+        """Apply the visible state of a powered-off player."""
+        self._attr_state = MediaPlayerState.OFF
+        self._device_state = None
+        self._attr_media_title = None
+        self._attr_media_artist = None
+        self._attr_media_album_name = None
+        self._attr_media_image_url = None
+        self._attr_media_duration = None
+        self._attr_media_position = None
+        self._attr_media_position_updated_at = None
+        self._attr_volume_level = None
+        self._attr_is_volume_muted = None
+        self._attr_media_metadata_title = None
+
     @property
     def available(self) -> bool:
-        """Return whether the device is available."""
-        return self._device.available
+        """Return whether the entity is usable (online, or off with saved MAC)."""
+        return self._device.available or bool(self._device.mac_address)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -416,10 +534,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             return
 
         if want_play:
-            if self._attr_state == MediaPlayerState.PLAYING or state in (
-                STATE_PLAYING,
-                STATE_LOADING,
-            ):
+            if self._attr_state == MediaPlayerState.PLAYING or state == STATE_PLAYING:
                 return
             expected_state = MediaPlayerState.PLAYING
             expected_raw_state = STATE_PLAYING
@@ -431,7 +546,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
 
         pending = self._begin_pending(expected_state, expected_raw_state)
         self._apply_pending_overlay()
-        self.async_write_ha_state()
+        self._write_state()
 
         if await self._device.play_or_pause():
             self._kick_fast_poll()
@@ -440,7 +555,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         if self._pending is pending:
             self._pending = None
             self._restore_last_state()
-            self.async_write_ha_state()
+            self._write_state()
         _LOGGER.warning("play/pause 调用失败")
 
     async def async_media_play(self) -> None:
@@ -462,7 +577,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             return
         self._pending = None
         self._restore_last_state()
-        self.async_write_ha_state()
+        self._write_state()
 
     async def async_media_next_track(self) -> None:
         """下一首, 随后快速轮询刷新状态."""
@@ -497,15 +612,69 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             return
         if await self._device.mute():
             self._attr_is_volume_muted = mute
-            self.async_write_ha_state()
+            self._write_state()
             self._kick_fast_poll()
 
     async def async_turn_on(self) -> None:
-        """开机 (Key.PowerOn).
+        """开机: 发送 Wake-on-LAN 魔术包并立即显示网络唤醒中."""
+        if (
+            self._device_state is not None
+            and self._attr_state not in (MediaPlayerState.OFF, None)
+        ):
+            return
+        now = time.monotonic()
+        if self._waking_until and now < self._waking_until:
+            return
 
-        注意: 设备关机后网络断, 此命令无效.
-        """
-        await self._device.power_on()
+        previous_state = self._attr_state
+        self._pending = None
+        self._power_off_until = 0.0
+        self._waking_until = now + _WAKE_TIMEOUT_SECONDS
+        self._failed_polls = 0
+        self._apply_off_attributes()
+        self._attr_state = MediaPlayerState.ON
+        self._write_state()
+        self._schedule_next_poll(_WAKE_POLL_SECONDS)
+
+        if await self._device.power_on():
+            return
+
+        self._waking_until = 0.0
+        if previous_state not in (None, MediaPlayerState.OFF):
+            self._attr_state = previous_state
+        else:
+            self._apply_off_attributes()
+        self._write_state()
+        raise HomeAssistantError("开机失败: 未配置网卡 MAC 或无法发送 Wake-on-LAN")
+
+    async def async_turn_off(self) -> None:
+        """关机: 调用 setPowerOption tag=poweroff, 立即显示 OFF."""
+        if self._attr_state == MediaPlayerState.OFF and self._device_state is None:
+            return
+        if self._device_state is None and not self._device.available:
+            self._power_off_until = 0.0
+            self._waking_until = 0.0
+            self._failed_polls = 0
+            self._apply_off_attributes()
+            self._write_state()
+            return
+
+        now = time.monotonic()
+        self._pending = None
+        self._waking_until = 0.0
+        self._failed_polls = 0
+        self._power_off_until = now + _POWER_OFF_TIMEOUT_SECONDS
+        self._apply_off_attributes()
+        self._write_state()
+        self._schedule_next_poll(_POWER_POLL_SECONDS)
+
+        if await self._device.power_off():
+            return
+
+        self._power_off_until = 0.0
+        self._restore_last_state()
+        self._write_state()
+        raise HomeAssistantError("关机失败")
 
     # ----- 播放列表浏览 / 点播 -----
 
@@ -653,7 +822,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             track=track,
         )
         self._apply_pending_overlay()
-        self.async_write_ha_state()
+        self._write_state()
 
         ok = await self._device.play_queue_item(
             music_id=request.music_id,
@@ -669,5 +838,5 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         if self._pending is pending:
             self._pending = None
             self._restore_last_state()
-            self.async_write_ha_state()
+            self._write_state()
         raise HomeAssistantError(f"无法播放所选曲目: {media_id}")

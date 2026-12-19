@@ -10,7 +10,10 @@ import time
 from typing import Any
 from unittest.mock import MagicMock
 
-from homeassistant.components.media_player import MediaPlayerState
+from homeassistant.components.media_player import (
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+)
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
@@ -92,12 +95,18 @@ class FakeDevice:
         self.play_queue_calls: list[dict[str, Any]] = []
         self.toggle_calls = 0
         self.next_calls = 0
+        self.power_on_calls = 0
+        self.power_off_calls = 0
         self.play_queue_result = True
         self.toggle_result = True
         self.next_result = True
+        self.power_on_result = True
+        self.power_off_result = True
 
-    async def get_state(self) -> dict[str, Any]:
+    async def get_state(self, *, timeout: float | None = None) -> dict[str, Any] | None:
         self.get_state_calls += 1
+        if self.current is None:
+            return None
         return copy.deepcopy(self.current)
 
     async def get_play_queue(
@@ -153,6 +162,14 @@ class FakeDevice:
         return True
 
     async def power_on(self) -> bool:
+        self.power_on_calls += 1
+        return self.power_on_result
+
+    async def power_off(self) -> bool:
+        self.power_off_calls += 1
+        return self.power_off_result
+
+    async def wake_on_lan(self) -> bool:
         return True
 
 
@@ -306,6 +323,29 @@ def test_state_mapping_playing_and_paused() -> None:
     asyncio.run(scenario())
 
 
+def test_state_zero_after_boot_is_idle_and_play_starts() -> None:
+    """After manual power-on the device reports state 0; play must still start."""
+    device = FakeDevice(
+        _make_queue(1),
+        _make_state(0, 777, "Old Song", position=34252),
+    )
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.IDLE
+        assert entity._attr_state != MediaPlayerState.PLAYING
+
+        await entity.async_media_play()
+        assert device.toggle_calls == 1
+        assert entity._attr_state == MediaPlayerState.PLAYING
+        assert entity._pending is not None
+        assert entity._pending.expected_raw_state == STATE_PLAYING
+        entity._schedule_next_poll.assert_called_with(0.05)
+
+    asyncio.run(scenario())
+
+
 def test_click_track_plays_immediately_then_confirms_with_device() -> None:
     """Clicking a queue entry calls playMusic and shows the track at once."""
     queue = _make_queue(25)
@@ -349,7 +389,7 @@ def test_click_track_plays_immediately_then_confirms_with_device() -> None:
         assert entity.async_write_ha_state.called
         assert entity._pending is not None
         assert device.get_state_calls == 1  # no extra awaited getState round-trip
-        entity._schedule_next_poll.assert_called_with(0.10)
+        entity._schedule_next_poll.assert_called_with(0.05)
         assert entity._fast_poll_until > time.monotonic()
 
         # A stale poll (old track, old paused state) must not flash the old UI.
@@ -431,7 +471,7 @@ def test_play_pause_show_expected_state_without_extra_get_state() -> None:
         assert device.toggle_calls == 1
         assert device.get_state_calls == 1  # cached state, no pre-check request
         assert entity.async_write_ha_state.called
-        entity._schedule_next_poll.assert_called_with(0.10)
+        entity._schedule_next_poll.assert_called_with(0.05)
 
         # Stale device reply (still paused) does not undo the optimistic state.
         await entity._async_poll_state()
@@ -447,7 +487,7 @@ def test_play_pause_show_expected_state_without_extra_get_state() -> None:
         await entity.async_media_pause()
         assert entity._attr_state == MediaPlayerState.PAUSED
         assert device.toggle_calls == 2
-        assert entity._schedule_next_poll.call_args.args == (0.10,)
+        assert entity._schedule_next_poll.call_args.args == (0.05,)
         # Already displaying the target state: another pause is a no-op.
         await entity.async_media_pause()
         assert device.toggle_calls == 2
@@ -496,7 +536,7 @@ def test_next_track_uses_fast_poll_without_inline_get_state() -> None:
         await entity.async_media_next_track()
         assert device.next_calls == 1
         assert device.get_state_calls == 1
-        entity._schedule_next_poll.assert_called_with(0.10)
+        entity._schedule_next_poll.assert_called_with(0.05)
         assert entity._fast_poll_until > time.monotonic()
 
         device.current = _make_state(STATE_PLAYING, 778, "Next Song")
@@ -507,7 +547,7 @@ def test_next_track_uses_fast_poll_without_inline_get_state() -> None:
 
 
 def test_poll_intervals_normal_and_fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Normal polling is 1s and drops to 0.25s for five seconds after commands."""
+    """Normal polling is 0.2s and drops to 0.08s for three seconds after commands."""
     device = FakeDevice(_make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song"))
     entity = _make_entity(device, patch_schedule=False)
     entity.hass = object()  # type: ignore[assignment]
@@ -527,15 +567,254 @@ def test_poll_intervals_normal_and_fast(monkeypatch: pytest.MonkeyPatch) -> None
 
     entity._polling = True
     entity._schedule_next_poll()
-    assert scheduled[-1][0] == 1.0
+    assert scheduled[-1][0] == 0.2
 
     entity._kick_fast_poll()
-    assert scheduled[-1][0] == 0.10
+    assert scheduled[-1][0] == 0.05
     assert entity._fast_poll_until > time.monotonic()
 
     entity._schedule_next_poll()
-    assert scheduled[-1][0] == 0.25
+    assert scheduled[-1][0] == 0.08
     assert cancelled  # the earlier timer was replaced rather than stacked
+
+    entity._fast_poll_until = 0.0
+    entity._waking_until = time.monotonic() + 10
+    entity._schedule_next_poll()
+    assert scheduled[-1][0] == mp._WAKE_POLL_SECONDS
+
+    entity._waking_until = 0.0
+    entity._power_off_until = time.monotonic() + 10
+    entity._schedule_next_poll()
+    assert scheduled[-1][0] == mp._POWER_POLL_SECONDS
 
     entity._cancel_poll()
     assert entity._unsub_poll is None
+
+
+def test_power_features_exposed() -> None:
+    """The media player advertises both power on and power off."""
+    device = FakeDevice(_make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song"))
+    entity = _make_entity(device)
+
+    assert entity.supported_features & MediaPlayerEntityFeature.TURN_ON
+    assert entity.supported_features & MediaPlayerEntityFeature.TURN_OFF
+    assert entity.supported_features & MediaPlayerEntityFeature.PLAY_MEDIA
+
+
+def test_turn_off_and_wake_on_lan_flow() -> None:
+    """Power off shows OFF at once, survives shutdown, and WOL turns it back on."""
+    device = FakeDevice(
+        _make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song", position=5000)
+    )
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.PAUSED
+        entity.async_write_ha_state.reset_mock()
+        entity._schedule_next_poll.reset_mock()
+
+        await entity.async_turn_off()
+        assert device.power_off_calls == 1
+        assert entity._attr_state == MediaPlayerState.OFF
+        assert entity._attr_media_title is None
+        assert entity._attr_media_position is None
+        assert entity._device_state is None
+        assert entity._power_off_until > time.monotonic()
+        assert entity.async_write_ha_state.called
+        entity._schedule_next_poll.assert_called_with(mp._POWER_POLL_SECONDS)
+
+        # Device briefly still answers while shutting down: keep OFF, no flash.
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.OFF
+        assert entity._power_off_until > time.monotonic()
+        assert entity._attr_media_title is None
+
+        # Device has powered off: entity remains available because MAC is saved.
+        device.current = None
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.OFF
+        assert entity._power_off_until == 0.0
+        assert device.available is False
+        assert entity.available is True
+
+        # Turning on sends WOL/power while showing ON immediately.
+        device.current = _make_state(
+            STATE_PAUSED, 777, "Old Song", position=5000
+        )
+        entity.async_write_ha_state.reset_mock()
+        entity._schedule_next_poll.reset_mock()
+        device.current = None
+        await entity.async_turn_on()
+        assert device.power_on_calls == 1
+        assert entity._attr_state == MediaPlayerState.ON
+        assert entity._waking_until > time.monotonic()
+        assert entity.async_write_ha_state.called
+        entity._schedule_next_poll.assert_called_with(mp._WAKE_POLL_SECONDS)
+
+        # Booting is not done yet: failed polls keep the optimistic ON state.
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.ON
+        assert entity._waking_until > time.monotonic()
+
+        # Device answers again: use actual state and a brief fast refresh.
+        device.current = _make_state(
+            STATE_PAUSED, 777, "Old Song", position=5000
+        )
+        await entity._async_poll_state()
+        assert entity._waking_until == 0.0
+        assert entity._attr_state == MediaPlayerState.PAUSED
+        assert entity._attr_media_title == "Old Song"
+        assert entity._attr_media_position == 5.0
+        assert entity._fast_poll_until > time.monotonic()
+        assert entity.available is True
+
+    asyncio.run(scenario())
+
+
+def test_turn_off_failure_rolls_back_to_playing_state() -> None:
+    """A failed shutdown restores the last real state instead of staying OFF."""
+    device = FakeDevice(
+        _make_queue(1), _make_state(STATE_PLAYING, 777, "Old Song")
+    )
+    device.power_off_result = False
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        with pytest.raises(HomeAssistantError):
+            await entity.async_turn_off()
+
+        assert device.power_off_calls == 1
+        assert entity._power_off_until == 0.0
+        assert entity._attr_state == MediaPlayerState.PLAYING
+        assert entity._attr_media_title == "Old Song"
+        assert entity._device_state == STATE_PLAYING
+
+    asyncio.run(scenario())
+
+
+def test_turn_on_failure_rolls_back_to_off() -> None:
+    """If WOL/key sending fails, an offline entity returns to OFF."""
+    device = FakeDevice(_make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song"))
+    device.current = None
+    device.power_on_result = False
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.OFF
+        assert entity.available is True  # MAC is known, so WOL is possible
+
+        with pytest.raises(HomeAssistantError):
+            await entity.async_turn_on()
+
+        assert device.power_on_calls == 1
+        assert entity._waking_until == 0.0
+        assert entity._attr_state == MediaPlayerState.OFF
+
+    asyncio.run(scenario())
+
+
+def test_turn_on_noop_when_already_on_and_turn_off_noop_when_off() -> None:
+    """Power actions do not send redundant commands for the current state."""
+    device = FakeDevice(_make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song"))
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        await entity.async_turn_on()
+        assert device.power_on_calls == 0
+        assert entity._attr_state == MediaPlayerState.PAUSED
+
+        await entity.async_turn_off()
+        device.current = None
+        await entity._async_poll_state()
+        assert entity._attr_state == MediaPlayerState.OFF
+        assert device.power_off_calls == 1
+        await entity.async_turn_off()
+        assert device.power_off_calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_poll_skips_redundant_state_writes() -> None:
+    """Fast polling does not spam HA with identical state writes."""
+    device = FakeDevice(
+        _make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song", position=5000)
+    )
+    entity = _make_entity(device)
+
+    async def scenario() -> None:
+        await entity._async_poll_state()
+        assert entity.async_write_ha_state.call_count == 1
+        entity.async_write_ha_state.reset_mock()
+
+        await entity._async_poll_state()
+        assert entity.async_write_ha_state.call_count == 0
+
+        device.current = _make_state(
+            STATE_PLAYING, 777, "Old Song", position=5000
+        )
+        await entity._async_poll_state()
+        assert entity.async_write_ha_state.call_count == 1
+        entity.async_write_ha_state.reset_mock()
+
+        # Small progress change stays in the same 5s bucket: HA extrapolates it.
+        device.current = _make_state(
+            STATE_PLAYING, 777, "Old Song", position=5100
+        )
+        await entity._async_poll_state()
+        assert entity.async_write_ha_state.call_count == 0
+
+        # Cross the bucket boundary: refresh media_position to correct drift.
+        device.current = _make_state(
+            STATE_PLAYING, 777, "Old Song", position=12000
+        )
+        await entity._async_poll_state()
+        assert entity.async_write_ha_state.call_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_stale_scheduled_poll_cannot_overwrite_new_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timer that fired just before a reschedule must not poll or steal it."""
+    device = FakeDevice(_make_queue(1), _make_state(STATE_PAUSED, 777, "Old Song"))
+    entity = _make_entity(device, patch_schedule=False)
+    entity.hass = object()  # type: ignore[assignment]
+    scheduled: list[tuple[float, Any]] = []
+    cancelled: list[int] = []
+
+    def fake_call_later(hass: Any, delay: float, action: Any) -> Any:
+        scheduled.append((delay, action))
+        index = len(scheduled)
+        return lambda: cancelled.append(index)
+
+    monkeypatch.setattr(mp, "async_call_later", fake_call_later)
+    entity._polling = True
+
+    async def scenario() -> None:
+        entity._schedule_next_poll()
+        stale_action = scheduled[-1][1]
+
+        entity._kick_fast_poll()
+        fresh_action = scheduled[-1][1]
+        assert entity._unsub_poll is not None
+
+        # Old timer callback starts late, after a newer timer was scheduled.
+        await stale_action()
+        assert device.get_state_calls == 0
+        assert entity._unsub_poll is not None
+
+        # The fresh timer still works and schedules the following poll.
+        await fresh_action()
+        assert device.get_state_calls == 1
+        assert len(scheduled) == 3
+        assert entity._unsub_poll is not None
+
+        entity._cancel_poll()
+        assert entity._unsub_poll is None
+
+    asyncio.run(scenario())

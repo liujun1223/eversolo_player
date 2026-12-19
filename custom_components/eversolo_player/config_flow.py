@@ -10,7 +10,8 @@ import probatio as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 
-from .const import CONF_HOST, CONF_PORT, DEFAULT_PORT, DOMAIN
+from .const import CONF_HOST, CONF_MAC, CONF_PORT, DEFAULT_PORT, DOMAIN
+from .wol import normalize_mac
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,18 +30,30 @@ class EversoloPlayerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
             port = user_input.get(CONF_PORT, DEFAULT_PORT)
+            mac: str | None = None
+            raw_mac = str(user_input.get(CONF_MAC, "") or "").strip()
+            if raw_mac:
+                try:
+                    mac = normalize_mac(raw_mac)
+                except ValueError:
+                    errors["base"] = "invalid_mac"
 
-            ok = await self._async_test_connection(host, port)
-            if not ok:
-                errors["base"] = "cannot_connect"
-            else:
+            ok = False
+            if not errors:
+                ok = await self._async_test_connection(host, port)
+                if not ok and not mac:
+                    errors["base"] = "cannot_connect"
+            if not errors:
                 await self.async_set_unique_id(f"{host}:{port}")
                 self._abort_if_unique_id_configured()
 
-                title = await self._async_get_device_title(host, port)
+                title = await self._async_get_device_title(host, port) if ok else ""
+                data: dict[str, Any] = {CONF_HOST: host, CONF_PORT: port}
+                if mac:
+                    data[CONF_MAC] = mac
                 return self.async_create_entry(
                     title=title or f"Eversolo ({host})",
-                    data={CONF_HOST: host, CONF_PORT: port},
+                    data=data,
                 )
 
         previous = user_input or {}
@@ -54,6 +67,9 @@ class EversoloPlayerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Required(
                         CONF_PORT, default=previous.get(CONF_PORT, DEFAULT_PORT)
                     ): int,
+                    vol.Optional(
+                        CONF_MAC, default=previous.get(CONF_MAC, "")
+                    ): str,
                 }
             ),
             errors=errors,

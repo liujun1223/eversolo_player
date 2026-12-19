@@ -3,9 +3,14 @@
 DOMAIN = "eversolo_player"
 CONF_HOST = "host"
 CONF_PORT = "port"
+CONF_MAC = "mac"
 
 # 默认 HTTP API 端口
 DEFAULT_PORT = 9529
+
+# Wake-on-LAN (官方文档: 广播 255.255.255.255, UDP 9517, 有线网卡 MAC)
+WOL_PORT = 9517
+WOL_BROADCAST = "255.255.255.255"
 
 # HTTP API 基础路径
 BASE_PATH_V2 = "/MusicControl/v2"
@@ -42,6 +47,11 @@ API_SEARCH_MUSIC = f"{BASE_PATH_V2}/searchMusicV2"    # 搜索音乐
 API_SEARCH_ARTIST = f"{BASE_PATH_V2}/searchArtistV2"
 API_SEARCH_ALBUM = f"{BASE_PATH_V2}/searchAlbumV2"
 
+# 电源控制
+API_GET_POWER_OPTION = f"{BASE_PATH_V2}/getPowerOption"
+API_SET_POWER_OPTION = f"{BASE_PATH_V2}/setPowerOption"
+POWER_TAG_POWEROFF = "poweroff"
+
 # playMusic 的 type 参数: 0 = 播放队列 (1=收藏, 2=全部歌曲, ... 见 API 文档)
 PLAY_MUSIC_TYPE_QUEUE = 0
 # playMusic 的 playMode 参数: 0=列表循环, 1=单曲循环, 2=随机, 3=顺序播放
@@ -58,6 +68,7 @@ SENDKEY_VOLUME_UP = "Key.VolumeUp"
 SENDKEY_VOLUME_DOWN = "Key.VolumeDown"
 SENDKEY_MUTE = "Key.Mute"
 SENDKEY_POWER_ON = "Key.PowerOn"
+SENDKEY_POWER_OFF = "Key.PowerOn.Poweroff"
 
 # sendkey 返回非 200 (805 无参数), 但设备真实生效的:
 # Key.Play/Pause/Stop/Next/Previous → 805, 不支持

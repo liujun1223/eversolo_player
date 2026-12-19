@@ -1,5 +1,6 @@
 """The Eversolo Player integration - HTTP REST API."""
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -13,25 +14,30 @@ from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import (
     API_GET_PLAY_QUEUE,
+    API_GET_POWER_OPTION,
     API_GET_STATE,
     API_PLAY_LAST,
     API_PLAY_MUSIC,
     API_PLAY_NEXT,
     API_PLAY_OR_PAUSE,
     API_SENDKEY_PREFIX,
+    API_SET_POWER_OPTION,
     CONF_HOST,
+    CONF_MAC,
     CONF_PORT,
     DEFAULT_PORT,
     DOMAIN,
     PLAY_MODE_SEQUENTIAL,
     PLAY_MUSIC_TYPE_QUEUE,
+    POWER_TAG_POWEROFF,
     SENDKEY_MUTE,
+    SENDKEY_POWER_OFF,
     SENDKEY_POWER_ON,
     SENDKEY_VOLUME_DOWN,
     SENDKEY_VOLUME_UP,
-    STATE_LOADING,
     STATE_PLAYING,
 )
+from .wol import broadcast_addresses, local_ip_for, send_magic_packet
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,7 +57,9 @@ class EversoloPlayer:
     - ControlCenter/sendkey: 遥控器按键 (音量+/- , 静音, PowerOn 等)
     """
 
-    def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
+    def __init__(
+        self, host: str, port: int = DEFAULT_PORT, mac_address: str | None = None
+    ) -> None:
         """初始化 API 客户端."""
         self.host = host
         self.port = port
@@ -60,7 +68,7 @@ class EversoloPlayer:
         self.available = False
         self.model: str | None = None
         self.sw_version: str | None = None
-        self.mac_address: str | None = None
+        self.mac_address: str | None = mac_address
         self.device_name: str | None = None
         self.state: int | None = None
         self.loop_mode: int | None = None
@@ -78,14 +86,21 @@ class EversoloPlayer:
             self._session = None
 
     async def _api_get(
-        self, path: str, params: dict[str, Any] | None = None
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> dict[str, Any] | None:
         """发 GET 请求到艾索洛 HTTP API, 返回 JSON 或 None."""
         url = self._base_url + path
+        request_timeout = timeout if timeout is not None else 5.0
         try:
             session = await self._get_session()
             async with session.get(
-                url, params=params, timeout=aiohttp.ClientTimeout(total=5)
+                url,
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=request_timeout),
             ) as resp:
                 if resp.status != 200:
                     _LOGGER.debug("HTTP %s GET %s", resp.status, path)
@@ -101,30 +116,34 @@ class EversoloPlayer:
                     _LOGGER.debug("API status=%s path=%s msg=%s", status, path, msg)
                     return None
                 return data
-        except (aiohttp.ClientError, json.JSONDecodeError, TimeoutError) as err:
+        except (aiohttp.ClientError, json.JSONDecodeError, OSError, TimeoutError) as err:
             _LOGGER.debug("HTTP GET %s params=%s failed: %s", path, params, err)
             return None
 
     # ----- 公开 API -----
 
-    async def get_state(self) -> dict[str, Any] | None:
+    async def get_state(self, *, timeout: float | None = None) -> dict[str, Any] | None:
         """获取播放状态 + 音量 + 当前曲目 + 设备信息."""
-        data = await self._api_get(API_GET_STATE)
-        if data is not None:
-            device_info = data.get("deviceInfo", {})
-            self.model = device_info.get("model")
-            self.sw_version = device_info.get("version")
-            self.device_name = device_info.get("deviceName")
-            self.mac_address = device_info.get("net_mac")
-            state = data.get("state")
-            self.state = state if isinstance(state, int) else None
-            loop_mode = data.get("loopModel")
-            self.loop_mode = (
-                loop_mode
-                if isinstance(loop_mode, int) and loop_mode in (0, 1, 2, 3)
-                else None
-            )
-            self.available = True
+        data = await self._api_get(API_GET_STATE, timeout=timeout)
+        if data is None:
+            self.available = False
+            return None
+        device_info = data.get("deviceInfo", {})
+        self.model = device_info.get("model")
+        self.sw_version = device_info.get("version")
+        self.device_name = device_info.get("deviceName")
+        mac_address = device_info.get("net_mac")
+        if mac_address:
+            self.mac_address = mac_address
+        state = data.get("state")
+        self.state = state if isinstance(state, int) else None
+        loop_mode = data.get("loopModel")
+        self.loop_mode = (
+            loop_mode
+            if isinstance(loop_mode, int) and loop_mode in (0, 1, 2, 3)
+            else None
+        )
+        self.available = True
         return data
 
     async def get_play_queue(
@@ -200,14 +219,14 @@ class EversoloPlayer:
         """恢复播放.
 
         传入最近一次 getState 的 state 可避免重复请求 (降低延迟).
-        只有已经播放/加载中才无需操作, 其他情况用 playOrPause 恢复播放.
+        只有已经播放中才无需操作, 其他情况 (暂停/待机/加载) 用 playOrPause 恢复.
         """
         if state is None:
             data = await self.get_state()
             if data is None:
                 return False
             state = data.get("state")
-        if state in (STATE_PLAYING, STATE_LOADING):
+        if state == STATE_PLAYING:
             return True
         return await self.play_or_pause()
 
@@ -238,10 +257,10 @@ class EversoloPlayer:
         """上一首 (v2 playLast, GET 无参数, 实测有效)."""
         return (await self._api_get(API_PLAY_LAST)) is not None
 
-    async def _sendkey(self, key: str) -> bool:
+    async def _sendkey(self, key: str, timeout: float | None = None) -> bool:
         """发送 ControlCenter 遥控器按键 (芝杜通用接口)."""
         path = f"{API_SENDKEY_PREFIX}?key={key}"
-        return (await self._api_get(path)) is not None
+        return (await self._api_get(path, timeout=timeout)) is not None
 
     async def volume_up(self) -> bool:
         """音量+1 步 (每次 +2, 实测)."""
@@ -255,12 +274,58 @@ class EversoloPlayer:
         """静音切换 (toggle)."""
         return await self._sendkey(SENDKEY_MUTE)
 
-    async def power_on(self) -> bool:
-        """开机 (ControlCenter Key.PowerOn, 实测返回 200).
+    async def get_power_options(self) -> list[dict[str, Any]] | None:
+        """获取设备支持的电源操作 (poweroff/reboot/screen/...)."""
+        data = await self._api_get(API_GET_POWER_OPTION)
+        if data is None:
+            return None
+        options = data.get("data")
+        return options if isinstance(options, list) else None
 
-        注意: 设备关机后网络不可用, 此命令无效. 实际上等同于待机唤醒.
+    async def power_off(self) -> bool:
+        """关机 (MusicControl setPowerOption tag=poweroff).
+
+        失败时回退到 ControlCenter 的 Key.PowerOn.Poweroff 快捷键.
         """
-        return await self._sendkey(SENDKEY_POWER_ON)
+        if (
+            await self._api_get(
+                API_SET_POWER_OPTION, {"tag": POWER_TAG_POWEROFF}
+            )
+            is not None
+        ):
+            return True
+        return await self._sendkey(SENDKEY_POWER_OFF)
+
+    async def wake_on_lan(self) -> bool:
+        """通过有线网卡发送 Wake-on-LAN 魔术包 (UDP 9517 广播)."""
+        if not self.mac_address:
+            _LOGGER.warning("未保存网卡 MAC 地址, 无法发送 Wake-on-LAN 魔术包")
+            return False
+        try:
+            source_ip = await asyncio.to_thread(local_ip_for, self.host)
+            for broadcast in broadcast_addresses(self.host):
+                await asyncio.to_thread(
+                    send_magic_packet,
+                    self.mac_address,
+                    broadcast=broadcast,
+                    source_ip=source_ip,
+                )
+        except (OSError, ValueError) as err:
+            _LOGGER.warning("发送 Wake-on-LAN 魔术包失败: %s", err)
+            return False
+        return True
+
+    async def power_on(self) -> bool:
+        """开机: 先发送 Wake-on-LAN, 再尝试短超时的 Key.PowerOn.
+
+        DMP-A6 关机后 HTTP 服务不可用, 因此网络唤醒是主要方式; 对仍处于
+        待机/在线的设备, Key.PowerOn 作为辅助.
+        """
+        woke = await self.wake_on_lan()
+        key_ok = await self._sendkey(
+            SENDKEY_POWER_ON, timeout=0.3 if woke else None
+        )
+        return woke or key_ok
 
     async def test_connection(self) -> bool:
         """探活: 拉一次 getState 确认设备在线."""
@@ -283,18 +348,33 @@ async def async_setup_entry(
     player = EversoloPlayer(
         entry.data[CONF_HOST],
         entry.data.get(CONF_PORT, DEFAULT_PORT),
+        entry.data.get(CONF_MAC),
     )
 
     connected = await player.test_connection()
     if not connected:
-        raise ConfigEntryNotReady(
-            f"无法连接艾索洛播放器 http://{player.host}:{player.port},请检查 IP 和网络"
+        if not player.mac_address:
+            raise ConfigEntryNotReady(
+                f"无法连接艾索洛播放器 http://{player.host}:{player.port},"
+                "且没有保存网卡 MAC, 无法启用网络唤醒"
+            )
+        _LOGGER.warning(
+            "艾索洛播放器当前离线 (可能已关机), 使用已保存 MAC %s 保留实体用于 Wake-on-LAN",
+            player.mac_address,
         )
-
-    _LOGGER.info(
-        "艾索洛播放器已连接: %s (%s, fw=%s)",
-        player.device_name, player.model, player.sw_version,
-    )
+    else:
+        if (
+            player.mac_address
+            and entry.data.get(CONF_MAC) != player.mac_address
+        ):
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_MAC: player.mac_address}
+            )
+            _LOGGER.info("已保存有线网卡 MAC 用于网络唤醒: %s", player.mac_address)
+        _LOGGER.info(
+            "艾索洛播放器已连接: %s (%s, fw=%s)",
+            player.device_name, player.model, player.sw_version,
+        )
 
     entry.runtime_data = player
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)

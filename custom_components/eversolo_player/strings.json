@@ -3,15 +3,17 @@
     "step": {
       "user": {
         "title": "连接艾索洛播放器",
-        "description": "请输入艾索洛播放器的 IP 地址和 HTTP 控制端口（默认 9529）。",
+        "description": "请输入艾索洛播放器的 IP 地址和 HTTP 控制端口（默认 9529）。MAC 可选，填写有线网卡 MAC 后即使设备关机也可通过 Wake-on-LAN 开机。",
         "data": {
           "host": "IP 地址",
-          "port": "端口"
+          "port": "端口",
+          "mac": "有线网卡 MAC（可选，网络开机用）"
         }
       }
     },
     "error": {
       "cannot_connect": "无法连接到设备，请检查 IP 地址、端口和网络连接",
+      "invalid_mac": "MAC 地址格式无效，示例：80:0A:80:5C:FF:B3 或 80-0A-80-5C-FF-B3",
       "unknown": "[%key:common::config_flow::error::unknown%]"
     },
     "abort": {
