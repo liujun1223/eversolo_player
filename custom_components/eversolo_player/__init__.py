@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import (
+    API_GET_PLAY_QUEUE,
     API_GET_STATE,
     API_PLAY_LAST,
     API_PLAY_NEXT,
@@ -22,6 +23,7 @@ from .const import (
     DEFAULT_PORT,
     DOMAIN,
     SENDKEY_MUTE,
+    SENDKEY_POWER_ON,
     SENDKEY_VOLUME_DOWN,
     SENDKEY_VOLUME_UP,
     STATE_PAUSED,
@@ -40,10 +42,9 @@ class EversoloPlayer:
 
     协议: HTTP REST, 默认端口 9529, 基于芝杜(Zidoo)固件
     实测确认 (DMP-A6, fw=v1.6.40):
-    - MusicControl v2: getState, playOrPause, playNext/playLast, seekTo 有效
+    - MusicControl v2: getState, playOrPause, playNext/playLast, getPlayQueue 有效
     - MusicControl v1 (pause/stop) 和 v2 playMusic: 返回 200 但不改变 state
-    - ControlCenter/sendkey: 遥控器按键 (音量+/- , 静音, 方向键等)
-    所以 play()/pause()/stop() 都用 playOrPause + 先查当前 state 来判定.
+    - ControlCenter/sendkey: 遥控器按键 (音量+/- , 静音, PowerOn 等)
     """
 
     def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
@@ -69,7 +70,7 @@ class EversoloPlayer:
             self._session = None
 
     async def _api_get(self, path: str) -> dict[str, Any] | None:
-        """发 GET 请求到艾索洛 HTTP API."""
+        """发 GET 请求到艾索洛 HTTP API, 返回 JSON 或 None."""
         url = self._base_url + path
         try:
             session = await self._get_session()
@@ -81,6 +82,7 @@ class EversoloPlayer:
                 if not text:
                     return {}
                 data = json.loads(text)
+                # 有些 API 返回 {status, msg, ...}, 有些直接返回数据 (如 getPlayQueue)
                 status = data.get("status", 0)
                 if status and status != 200:
                     msg = data.get("msg")
@@ -104,6 +106,16 @@ class EversoloPlayer:
             self.mac_address = device_info.get("net_mac")
             self.available = True
         return data
+
+    async def get_play_queue(self) -> dict[str, Any] | None:
+        """获取当前播放队列.
+
+        返回格式: {id, start, count, total, array: [{id, type, title, artist, album, duration, albumArt, ...}]}
+        """
+        data = await self._api_get(API_GET_PLAY_QUEUE)
+        if data is not None and isinstance(data.get("array"), list):
+            return data
+        return None
 
     async def play_or_pause(self) -> bool:
         """播放/暂停切换 (唯一能改变播放状态的 v2 API)."""
@@ -134,10 +146,7 @@ class EversoloPlayer:
         return True  # 已经暂停, 无需操作
 
     async def stop(self) -> bool:
-        """停止.
-
-        这个固件上 stop 命令无效, 用 pause 代替.
-        """
+        """停止 (这个固件上 stop 命令无效, 用 pause 代替)."""
         return await self.pause()
 
     async def next_track(self) -> bool:
@@ -164,6 +173,13 @@ class EversoloPlayer:
     async def mute(self) -> bool:
         """静音切换 (toggle)."""
         return await self._sendkey(SENDKEY_MUTE)
+
+    async def power_on(self) -> bool:
+        """开机 (ControlCenter Key.PowerOn, 实测返回 200).
+
+        注意: 设备关机后网络不可用, 此命令无效. 实际上等同于待机唤醒.
+        """
+        return await self._sendkey(SENDKEY_POWER_ON)
 
     async def test_connection(self) -> bool:
         """探活: 拉一次 getState 确认设备在线."""

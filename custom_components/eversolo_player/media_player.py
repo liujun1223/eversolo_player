@@ -2,11 +2,15 @@
 
 from datetime import timedelta
 import logging
+from typing import Any
 
 from homeassistant.components.media_player import (
+    BrowseError,
+    MediaItem,
     MediaPlayerEntity,
     MediaPlayerEntityFeature,
     MediaPlayerState,
+    MediaType,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
@@ -17,6 +21,9 @@ from . import EversoloPlayer, EversoloPlayerConfigEntry
 from .const import DOMAIN, STATE_LOADING, STATE_PAUSED, STATE_PLAYING, STATE_STOPPED
 
 _LOGGER = logging.getLogger(__name__)
+
+# Browse media root
+BROWSE_ROOT = "eversolo://queue"
 
 
 async def async_setup_entry(
@@ -41,11 +48,6 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._attr_unique_id = f"{entry_id}_eversolo_player"
         self._attr_name = "Media Player"
 
-        # 支持的功能（基于实际 API 验证）
-        # PLAY/PAUSE/STOP: MusicControl v1/v2
-        # NEXT/PREVIOUS: MusicControl v2 playNext/playLast
-        # VOLUME_STEP/VOLUME_MUTE: ControlCenter sendkey (Key.VolumeUp/Down/Mute)
-        # VOLUME_SET: 暂不支持（v2 setVolume 405,v1 setVolume 参数未知）
         self._attr_supported_features = (
             MediaPlayerEntityFeature.PLAY
             | MediaPlayerEntityFeature.PAUSE
@@ -54,6 +56,8 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             | MediaPlayerEntityFeature.PREVIOUS_TRACK
             | MediaPlayerEntityFeature.VOLUME_STEP
             | MediaPlayerEntityFeature.VOLUME_MUTE
+            | MediaPlayerEntityFeature.TURN_ON
+            | MediaPlayerEntityFeature.BROWSE_MEDIA
         )
 
     async def async_added_to_hass(self) -> None:
@@ -63,14 +67,12 @@ class EversoloMediaPlayer(MediaPlayerEntity):
                 self.hass, self._async_poll_state, timedelta(seconds=10)
             )
         )
-        # 立即拉一次状态
         await self._async_poll_state()
 
     async def _async_poll_state(self, _now=None) -> None:
         """周期性拉取 getState 刷新实体属性."""
         data = await self._device.get_state()
         if data is None:
-            # 设备离线,保留上次状态但标记不可用
             self.async_write_ha_state()
             return
 
@@ -83,7 +85,6 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         elif state_val == STATE_STOPPED:
             self._attr_state = MediaPlayerState.IDLE
         elif state_val == STATE_LOADING:
-            # 切歌/加载中,保持上一状态或设为 IDLE
             self._attr_state = self._attr_state or MediaPlayerState.IDLE
         else:
             self._attr_state = MediaPlayerState.IDLE
@@ -93,6 +94,10 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._attr_media_title = music.get("title")
         self._attr_media_artist = music.get("artist")
         self._attr_media_album_name = music.get("album")
+
+        # 封面图
+        album_art = music.get("albumArt") or music.get("albumArtBig")
+        self._attr_media_image_url = album_art
 
         # 时长 / 进度
         duration = data.get("duration")
@@ -110,7 +115,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         vol_data = data.get("volumeData", {}) or {}
         max_vol = vol_data.get("maxVolume", 200) or 200
         cur_vol = vol_data.get("currenttVolume", 0) or 0
-        self._attr_volume_level = cur_vol / max_vol  # 归一化到 0.0~1.0
+        self._attr_volume_level = cur_vol / max_vol
         self._attr_is_volume_muted = vol_data.get("isMute", False)
 
         # 音频信息
@@ -148,46 +153,90 @@ class EversoloMediaPlayer(MediaPlayerEntity):
     # ----- 播放控制 -----
 
     async def async_media_play(self) -> None:
-        """Play."""
         if await self._device.play():
             await self._async_poll_state()
+        else:
+            _LOGGER.warning("play() 调用失败")
 
     async def async_media_pause(self) -> None:
-        """Pause."""
         if await self._device.pause():
             await self._async_poll_state()
+        else:
+            _LOGGER.warning("pause() 调用失败")
 
     async def async_media_stop(self) -> None:
-        """Stop."""
         if await self._device.stop():
             await self._async_poll_state()
 
     async def async_media_next_track(self) -> None:
-        """Next track."""
         if await self._device.next_track():
             await self._async_poll_state()
 
     async def async_media_previous_track(self) -> None:
-        """Previous track."""
         if await self._device.previous_track():
             await self._async_poll_state()
 
     async def async_volume_up(self) -> None:
-        """Volume up one step (+2,实测)."""
         if await self._device.volume_up():
             await self._async_poll_state()
 
     async def async_volume_down(self) -> None:
-        """Volume down one step (-2,实测)."""
         if await self._device.volume_down():
             await self._async_poll_state()
 
     async def async_mute_volume(self, mute: bool) -> None:
-        """Mute toggle (设备端只支持 toggle,不支持直接设值).
-
-        如果目标状态与当前状态不同,发送一次 Mute 键.
-        """
         current_mute = self._attr_is_volume_muted or False
         if current_mute != mute:
             if await self._device.mute():
                 await self._async_poll_state()
+
+    async def async_turn_on(self) -> None:
+        """开机 (Key.PowerOn).
+
+        注意: 设备关机后网络断, 此命令无效.
+        """
+        await self._device.power_on()
+
+    # ----- 播放列表浏览 -----
+
+    async def async_browse_media(
+        self, media_content_type: str | None = None, media_content_id: str | None = None
+    ) -> Any:
+        """浏览播放队列."""
+        if media_content_id in (None, BROWSE_ROOT, "queue"):
+            data = await self._device.get_play_queue()
+            if data is None:
+                raise BrowseError("无法获取播放队列")
+
+            queue = data.get("array", [])
+            total = data.get("total", len(queue))
+
+            children = []
+            for track in queue:
+                title = track.get("title") or track.get("fileName", "未知")
+                artist = track.get("artist", "")
+                duration_ms = track.get("duration", 0)
+                duration_s = duration_ms / 1000 if duration_ms else None
+                album_art = track.get("albumArt")
+
+                children.append(
+                    MediaItem(
+                        title=title,
+                        media_content_type=MediaType.MUSIC,
+                        media_content_id=f"eversolo://track/{track.get('id', '')}",
+                        media_description=artist,
+                        duration=duration_s,
+                        thumbnail=album_art,
+                    )
+                )
+
+            return {
+                "title": f"播放队列 ({total} 首)",
+                "media_content_type": MediaType.MUSIC,
+                "media_content_id": BROWSE_ROOT,
+                "can_expand": False,
+                "children": children,
+            }
+
+        # 不支持更深层级别的浏览
+        raise BrowseError(f"不支持的浏览路径: {media_content_id}")

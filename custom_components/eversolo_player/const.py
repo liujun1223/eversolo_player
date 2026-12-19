@@ -31,6 +31,12 @@ API_PLAY_NEXT = f"{BASE_PATH_V2}/playNext"         # 切下一首 (GET 无参数
 API_PLAY_LAST = f"{BASE_PATH_V2}/playLast"         # 切上一首 (GET 无参数)
 API_SEEK_TO = f"{BASE_PATH_V2}/seekTo"              # 跳转 (参数不校验)
 
+# 播放列表 / 搜索 (实测有效)
+API_GET_PLAY_QUEUE = f"{BASE_PATH_V2}/getPlayQueue"  # 返回当前播放队列 array
+API_SEARCH_MUSIC = f"{BASE_PATH_V2}/searchMusicV2"    # 搜索音乐
+API_SEARCH_ARTIST = f"{BASE_PATH_V2}/searchArtistV2"
+API_SEARCH_ALBUM = f"{BASE_PATH_V2}/searchAlbumV2"
+
 # 以下 API 在当前固件上返回 status=200 但不改变播放状态, 不使用
 # API_PAUSE = f"{BASE_PATH_V1}/pause"           # v1 pause 无效
 # API_STOP = f"{BASE_PATH_V1}/stop"             # v1 stop 无效
@@ -42,3 +48,9 @@ API_SENDKEY_PREFIX = BASE_PATH_CONTROL_CENTER
 SENDKEY_VOLUME_UP = "Key.VolumeUp"
 SENDKEY_VOLUME_DOWN = "Key.VolumeDown"
 SENDKEY_MUTE = "Key.Mute"
+SENDKEY_POWER_ON = "Key.PowerOn"
+
+# sendkey 返回非 200 (805 无参数), 但设备真实生效的:
+# Key.Play/Pause/Stop/Next/Previous → 805, 不支持
+# Key.PowerOff / Key.Power → 805, 不支持
+# Key.PowerOn.PowerOff → 805, 不支持
