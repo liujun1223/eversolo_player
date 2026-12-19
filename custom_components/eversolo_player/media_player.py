@@ -6,12 +6,12 @@ from typing import Any
 
 from homeassistant.components.media_player import (
     BrowseError,
-    MediaItem,
     MediaPlayerEntity,
     MediaPlayerEntityFeature,
     MediaPlayerState,
-    MediaType,
 )
+from homeassistant.components.media_player.browse_media import BrowseMedia
+from homeassistant.components.media_player.const import MediaClass, MediaType
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -214,29 +214,30 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             children = []
             for track in queue:
                 title = track.get("title") or track.get("fileName", "未知")
-                artist = track.get("artist", "")
-                duration_ms = track.get("duration", 0)
-                duration_s = duration_ms / 1000 if duration_ms else None
                 album_art = track.get("albumArt")
 
                 children.append(
-                    MediaItem(
-                        title=title,
-                        media_content_type=MediaType.MUSIC,
+                    BrowseMedia(
+                        media_class=MediaClass.MUSIC,
                         media_content_id=f"eversolo://track/{track.get('id', '')}",
-                        media_description=artist,
-                        duration=duration_s,
+                        media_content_type=MediaType.MUSIC,
+                        title=title,
+                        can_play=True,
+                        can_expand=False,
                         thumbnail=album_art,
                     )
                 )
 
-            return {
-                "title": f"播放队列 ({total} 首)",
-                "media_content_type": MediaType.MUSIC,
-                "media_content_id": BROWSE_ROOT,
-                "can_expand": False,
-                "children": children,
-            }
+            return BrowseMedia(
+                media_class=MediaClass.PLAYLIST,
+                media_content_id=BROWSE_ROOT,
+                media_content_type=MediaType.MUSIC,
+                title=f"播放队列 ({total} 首)",
+                can_play=False,
+                can_expand=True,
+                children_media_class=MediaClass.MUSIC,
+                children=children,
+            ).as_dict()
 
         # 不支持更深层级别的浏览
         raise BrowseError(f"不支持的浏览路径: {media_content_id}")
