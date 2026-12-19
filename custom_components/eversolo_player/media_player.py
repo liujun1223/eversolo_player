@@ -207,6 +207,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
         self._playlist_export_retry_after = 0.0
         self._playlist_export_task: asyncio.Task[None] | None = None
         self._playlist_export_lock = asyncio.Lock()
+        self._playlist_export_meta: dict[str, Any] = {}
         # music_id -> 曲目信息缓存, 供点击播放时立即显示标题/封面
         self._track_cache: dict[int, dict[str, Any]] = {}
 
@@ -323,6 +324,12 @@ class EversoloMediaPlayer(MediaPlayerEntity):
                 len(document["items"]),
                 directory,
             )
+            self._playlist_export_meta = {
+                "playlist_updated_at": document["exported_at"],
+                "playlist_total": len(document["items"]),
+                "playlist_active_index": document["queue"]["active_index"],
+            }
+            self._write_state()
 
     def _state_signature(self) -> tuple[Any, ...]:
         """Return the HA-visible fields used to skip redundant state writes."""
@@ -347,6 +354,9 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             self._attr_is_volume_muted,
             self._attr_media_content_type,
             self._attr_media_metadata_title,
+            self._playlist_export_meta.get("playlist_updated_at"),
+            self._playlist_export_meta.get("playlist_total"),
+            self._playlist_export_meta.get("playlist_active_index"),
         )
 
     def _write_state(self, *, force: bool = False) -> None:
@@ -561,6 +571,20 @@ class EversoloMediaPlayer(MediaPlayerEntity):
     def available(self) -> bool:
         """Return whether the entity is usable (online, or off with saved MAC)."""
         return self._device.available or bool(self._device.mac_address)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the playlist snapshot path so other integrations can read it."""
+        hass = getattr(self, "hass", None)
+        if hass is None or not hasattr(hass, "config"):
+            return {}
+        export_dir = Path(hass.config.path(PLAYLIST_EXPORT_DIR))
+        attrs: dict[str, Any] = {
+            "playlist_dir": str(export_dir),
+            "playlist_path": str(export_dir / "playlist.json"),
+        }
+        attrs.update(self._playlist_export_meta)
+        return attrs
 
     @property
     def device_info(self) -> DeviceInfo:

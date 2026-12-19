@@ -77,6 +77,25 @@
 `media_position`、`media_title`、`media_artist`、`media_album_name`、
 `entity_picture`、`active`、`music_id`、`music_type` 等。
 
+### 实体属性中显示播放列表地址
+
+媒体播放器实体 `media_player.dmp_a6_media_player` 的额外状态属性（HA 开发者工具
+“当前实体状态” → “属性”/“筛选属性”中可见）会显示：
+
+- `playlist_dir`：播放列表目录，例如 `/config/eversolo_playlist`
+- `playlist_path`：完整 JSON 文件地址，例如 `/config/eversolo_playlist/playlist.json`
+- `playlist_updated_at`：最近一次导出时间（UTC）
+- `playlist_total`：播放列表曲目总数
+- `playlist_active_index`：当前曲目在队列中的索引（0-based，无匹配时为空）
+
+其他集成可以这样读取地址：
+
+```python
+entity = hass.states.get("media_player.dmp_a6_media_player")
+playlist_json = entity.attributes["playlist_path"]
+playlist_dir = entity.attributes["playlist_dir"]
+```
+
 ## 反馈
 
 [提交 Issue](https://github.com/liujun1223/eversolo_player/issues)

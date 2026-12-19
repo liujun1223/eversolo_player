@@ -864,6 +864,12 @@ def test_poll_auto_exports_and_updates_playlist_folder(
     entity.hass = fake_hass  # type: ignore[assignment]
 
     async def scenario() -> None:
+        attrs = entity.extra_state_attributes
+        export_dir = work_tmp_path / "eversolo_playlist"
+        assert attrs["playlist_dir"] == str(export_dir)
+        assert attrs["playlist_path"] == str(export_dir / "playlist.json")
+        assert "playlist_updated_at" not in attrs
+
         await entity._async_poll_state()
         assert len(fake_hass.tasks) == 1
         await asyncio.gather(*fake_hass.tasks)
@@ -879,6 +885,11 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         assert (folder / "playlist.txt").exists()
         assert (folder / "playlist.jsonl").exists()
         assert device.queue_calls[-1] == (0, -1)
+        attrs = entity.extra_state_attributes
+        assert attrs["playlist_path"] == str(folder / "playlist.json")
+        assert attrs["playlist_updated_at"] == document["exported_at"]
+        assert attrs["playlist_total"] == 25
+        assert attrs["playlist_active_index"] is None
 
         # Same queue/playing state: no repeated write.
         await entity._async_poll_state()
@@ -898,6 +909,9 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         assert len(document["items"]) == 26
         assert document["items"][-1]["media_title"] == "New Track"
         assert len(list((folder / "tracks").glob("*.txt"))) == 26
+        attrs = entity.extra_state_attributes
+        assert attrs["playlist_updated_at"] == document["exported_at"]
+        assert attrs["playlist_total"] == 26
 
         # Active track/state change also refreshes the snapshot.
         device.current["playingMusic"]["id"] = 987654
@@ -914,5 +928,8 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         assert "state: playing" in (folder / "current_state.txt").read_text(
             encoding="utf-8"
         )
+        attrs = entity.extra_state_attributes
+        assert attrs["playlist_total"] == 26
+        assert attrs["playlist_active_index"] == 25
 
     asyncio.run(scenario())
