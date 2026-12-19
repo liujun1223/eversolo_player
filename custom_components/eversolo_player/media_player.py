@@ -199,45 +199,79 @@ class EversoloMediaPlayer(MediaPlayerEntity):
 
     # ----- 播放列表浏览 -----
 
+    _PAGE_SIZE = 20  # 每页条数
+
     async def async_browse_media(
         self, media_content_type: str | None = None, media_content_id: str | None = None
     ) -> Any:
-        """浏览播放队列."""
-        if media_content_id in (None, BROWSE_ROOT, "queue"):
-            data = await self._device.get_play_queue()
-            if data is None:
-                raise BrowseError("无法获取播放队列")
+        """浏览播放队列 (支持分页).
 
-            queue = data.get("array", [])
-            total = data.get("total", len(queue))
+        media_content_id 格式:
+          - None / "eversolo://queue" → 第一页
+          - "eversolo://queue?start=20" → 从第 20 首开始
+        """
+        # 解析 start 参数
+        start = 0
+        if media_content_id and media_content_id != BROWSE_ROOT:
+            try:
+                # eversolo://queue?start=20
+                if "?start=" in media_content_id:
+                    start = int(media_content_id.split("?start=")[1])
+            except (ValueError, IndexError):
+                start = 0
 
-            children = []
-            for track in queue:
-                title = track.get("title") or track.get("fileName", "未知")
-                album_art = track.get("albumArt")
+        data = await self._device.get_play_queue(start=start, count=self._PAGE_SIZE)
+        if data is None:
+            raise BrowseError("无法获取播放队列")
 
-                children.append(
-                    BrowseMedia(
-                        media_class=MediaClass.MUSIC,
-                        media_content_id=f"eversolo://track/{track.get('id', '')}",
-                        media_content_type=MediaType.MUSIC,
-                        title=title,
-                        can_play=True,
-                        can_expand=False,
-                        thumbnail=album_art,
-                    )
+        queue = data.get("array", [])
+        total = data.get("total", len(queue))
+        fetched_count = len(queue)
+
+        # 构建 children (can_play=False — 芝杜固件 playMusic 无效, 不能远程切歌)
+        children: list[BrowseMedia] = []
+        for track in queue:
+            title = track.get("title") or track.get("fileName", "未知")
+            album_art = track.get("albumArt")
+
+            children.append(
+                BrowseMedia(
+                    media_class=MediaClass.MUSIC,
+                    media_content_id=f"eversolo://track/{track.get('id', '')}",
+                    media_content_type=MediaType.MUSIC,
+                    title=title,
+                    can_play=False,  # 芝杜 v1.6.40 playMusic 不生效
+                    can_expand=False,
+                    thumbnail=album_art,
                 )
+            )
 
-            return BrowseMedia(
-                media_class=MediaClass.PLAYLIST,
-                media_content_id=BROWSE_ROOT,
-                media_content_type=MediaType.MUSIC,
-                title=f"播放队列 ({total} 首)",
-                can_play=False,
-                can_expand=True,
-                children_media_class=MediaClass.MUSIC,
-                children=children,
-            ).as_dict()
+        # 分页: 还有更多 → 加 "下一页" 节点
+        next_start = start + fetched_count
+        if next_start < total:
+            children.append(
+                BrowseMedia(
+                    media_class=MediaClass.DIRECTORY,
+                    media_content_id=f"{BROWSE_ROOT}?start={next_start}",
+                    media_content_type=MediaType.MUSIC,
+                    title=f"下一页 (剩余 {total - next_start} 首)",
+                    can_play=False,
+                    can_expand=True,
+                )
+            )
 
-        # 不支持更深层级别的浏览
-        raise BrowseError(f"不支持的浏览路径: {media_content_id}")
+        # 构造分页标题
+        page_start = start + 1
+        page_end = start + fetched_count
+        title = f"播放队列 {page_start}-{page_end} / {total}"
+
+        return BrowseMedia(
+            media_class=MediaClass.PLAYLIST,
+            media_content_id=f"{BROWSE_ROOT}?start={start}" if start else BROWSE_ROOT,
+            media_content_type=MediaType.MUSIC,
+            title=title,
+            can_play=False,
+            can_expand=True,
+            children_media_class=MediaClass.MUSIC,
+            children=children,
+        ).as_dict()

@@ -107,12 +107,23 @@ class EversoloPlayer:
             self.available = True
         return data
 
-    async def get_play_queue(self) -> dict[str, Any] | None:
-        """获取当前播放队列.
+    async def get_play_queue(
+        self, start: int = 0, count: int = 20
+    ) -> dict[str, Any] | None:
+        """获取播放队列 (支持分页).
 
-        返回格式: {id, start, count, total, array: [{id, type, title, artist, album, duration, albumArt, ...}]}
+        Args:
+            start: 起始位置 (0-based).
+            count: 每页数量. -1 = 全部.
+
+        Returns:
+            {id, start, count, total, array: [{id, type, title, artist, album, duration, albumArt, ...}]}
         """
-        data = await self._api_get(API_GET_PLAY_QUEUE)
+        if start == 0 and count == -1:
+            path = API_GET_PLAY_QUEUE
+        else:
+            path = f"{API_GET_PLAY_QUEUE}?start={start}&count={count}"
+        data = await self._api_get(path)
         if data is not None and isinstance(data.get("array"), list):
             return data
         return None
