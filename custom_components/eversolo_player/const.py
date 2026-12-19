@@ -1,242 +1,44 @@
 """Constants for the Eversolo Player integration."""
 
 DOMAIN = "eversolo_player"
-CONF_PORT = "port"
-CONF_BAUDRATE = "baudrate"
 CONF_HOST = "host"
+CONF_PORT = "port"
 
-# 支持USB转串口的芯片 VID
-# FTDI: 0x0403, Silicon Labs: 0x10C4, Prolific: 0x067B, CH340: 0x1A86
-SUPPORTED_USB_VIDS = [0x0403, 0x10C4, 0x067B, 0X1A86]
+# 默认 HTTP API 端口
+DEFAULT_PORT = 9529
 
-# 默认波特率
-DEFAULT_BAUDRATE = 9600
+# HTTP API 基础路径
+BASE_PATH_V2 = "/MusicControl/v2"
+BASE_PATH_V1 = "/MusicControl"
+BASE_PATH_CONTROL_CENTER = "/ControlCenter/RemoteControl/sendkey"
 
-# 艾索洛播放器RS-232控制指令集（十六进制）
-# 开关机状态查询指令（判断是不是艾索洛播放器）
-CMD_STATUS      = bytes([0x21, 0x01, 0x05, 0x02, 0x01, 0x34, 0x0D])
-# 响应头
-RESPONSE_HEADER = 0x23
+# 播放状态 state 值 (从 getState 返回)
+# 0 = 加载/切歌中, 1 = 停止, 3 = 暂停, 4 = 播放
+STATE_PLAYING = 4
+STATE_PAUSED = 3
+STATE_STOPPED = 1
+STATE_LOADING = 0
 
-# 导航
-CMD_UP = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x0B, 0x0D])
-CMD_DOWN = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x0E, 0x0D])
-CMD_LEFT = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x10, 0x0D])
-CMD_RIGHT = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x11, 0x0D])
-CMD_OK = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x0D, 0x0D])
+# ----- MusicControl API -----
 
-# 系统
-CMD_HOME = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1A, 0x0D])
-CMD_MENU = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x45, 0x0D])
-CMD_BACK = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x42, 0x0D])
-CMD_SETUP = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x53, 0x0D])
+# 状态查询
+API_GET_STATE = f"{BASE_PATH_V2}/getState"
+API_GET_VOLUME = f"{BASE_PATH_V2}/getVolume"
 
-# 播放控制
-CMD_PLAY = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x25, 0x0D])
-CMD_PAUSE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x26, 0x0D])
-CMD_STOP = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x41, 0x0D])
-CMD_PLAY_PAUSE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x40, 0x0D])
+# 播放控制 (实测有效, DMP-A6 fw=v1.6.40)
+API_PLAY_OR_PAUSE = f"{BASE_PATH_V2}/playOrPause"  # 唯一能改变播放状态的 API (toggle)
+API_PLAY_NEXT = f"{BASE_PATH_V2}/playNext"         # 切下一首 (GET 无参数)
+API_PLAY_LAST = f"{BASE_PATH_V2}/playLast"         # 切上一首 (GET 无参数)
+API_SEEK_TO = f"{BASE_PATH_V2}/seekTo"              # 跳转 (参数不校验)
 
-# 快进快退
-CMD_FF = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x16, 0x0D])
-CMD_FB = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x19, 0x0D])
+# 以下 API 在当前固件上返回 status=200 但不改变播放状态, 不使用
+# API_PAUSE = f"{BASE_PATH_V1}/pause"           # v1 pause 无效
+# API_STOP = f"{BASE_PATH_V1}/stop"             # v1 stop 无效
+# API_PLAY_MUSIC = f"{BASE_PATH_V2}/playMusic"  # v2 playMusic 无效
 
-# 上一首下一首
-CMD_PREVIOUS = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1F, 0x0D])
-CMD_NEXT = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1E, 0x0D])
+# ----- ControlCenter sendkey API (芝杜通用) -----
+API_SENDKEY_PREFIX = BASE_PATH_CONTROL_CENTER
 
-# 音量
-CMD_VOLUME_UP = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x18, 0x0D])
-CMD_VOLUME_DOWN = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x17, 0x0D])
-CMD_MUTE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x43, 0x0D])
-
-# 信息
-CMD_INFO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1D, 0x0D])
-CMD_AUDIO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x63, 0x0D])
-CMD_SUBTITLE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x62, 0x0D])
-
-# 蓝光菜单
-CMD_TOP_MENU = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x48, 0x0D])
-CMD_POP_MENU = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x49, 0x0D])
-
-# 文件分类
-CMD_FILE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x51, 0x0D])
-CMD_VIDEO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x13, 0x0D])
-CMD_MUSIC = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x15, 0x0D])
-CMD_PHOTO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1C, 0x0D])
-
-# 播放功能
-CMD_REPEAT = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x46, 0x0D])
-CMD_GOTO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x60, 0x0D])
-CMD_BOOKMARK = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x12, 0x0D])
-CMD_SLOW = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x4A, 0x0D])
-CMD_KARAOKE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x27, 0x0D])
-
-# 显示
-CMD_RATIO = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x14, 0x0D])
-CMD_SCALE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x1B, 0x0D])
-CMD_RESOLUTION = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x61, 0x0D])
-
-# 彩色键
-CMD_RED = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x20, 0x0D])
-CMD_GREEN = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x21, 0x0D])
-CMD_YELLOW = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x22, 0x0D])
-CMD_BLUE = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x23, 0x0D])
-
-# 电源
-CMD_POWER_ON = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x34, 0x0D])
-CMD_POWER_OFF = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x35, 0x0D])
-
-# 数字键
-CMD_0 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x00, 0x0D])
-CMD_1 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x01, 0x0D])
-CMD_2 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x02, 0x0D])
-CMD_3 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x03, 0x0D])
-CMD_4 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x04, 0x0D])
-CMD_5 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x05, 0x0D])
-CMD_6 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x06, 0x0D])
-CMD_7 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x07, 0x0D])
-CMD_8 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x08, 0x0D])
-CMD_9 = bytes([0x21, 0x01, 0x08, 0x02, 0x19, 0x09, 0x0D])
-
-# 协议命令映射
-COMMAND_MAP: dict[str, bytes] = {
-    # 导航
-    "up": CMD_UP,
-    "down": CMD_DOWN,
-    "left": CMD_LEFT,
-    "right": CMD_RIGHT,
-    "ok": CMD_OK,
-    # 系统
-    "home": CMD_HOME,
-    "menu": CMD_MENU,
-    "back": CMD_BACK,
-    "setup": CMD_SETUP,
-    # 播放控制
-    "play": CMD_PLAY,
-    "pause": CMD_PAUSE,
-    "stop": CMD_STOP,
-    "play_pause": CMD_PLAY_PAUSE,
-    # 快进快退
-    "ff": CMD_FF,
-    "fb": CMD_FB,
-    # 上一首下一首
-    "previous": CMD_PREVIOUS,
-    "prev": CMD_PREVIOUS,
-    "next": CMD_NEXT,
-    # 音量
-    "volume_up": CMD_VOLUME_UP,
-    "volume_down": CMD_VOLUME_DOWN,
-    "mute": CMD_MUTE,
-    # 字幕音轨
-    "subtitle": CMD_SUBTITLE,
-    "audio": CMD_AUDIO,
-    # 信息
-    "info": CMD_INFO,
-    # 蓝光菜单
-    "top_menu": CMD_TOP_MENU,
-    "pop_menu": CMD_POP_MENU,
-    # 文件分类
-    "file": CMD_FILE,
-    "video": CMD_VIDEO,
-    "music": CMD_MUSIC,
-    "photo": CMD_PHOTO,
-    # 播放功能
-    "repeat": CMD_REPEAT,
-    "goto": CMD_GOTO,
-    "bookmark": CMD_BOOKMARK,
-    "slow": CMD_SLOW,
-    "karaoke": CMD_KARAOKE,
-    # 显示
-    "ratio": CMD_RATIO,
-    "scale": CMD_SCALE,
-    "resolution": CMD_RESOLUTION,
-    # 彩色键
-    "red": CMD_RED,
-    "green": CMD_GREEN,
-    "yellow": CMD_YELLOW,
-    "blue": CMD_BLUE,
-    # 电源
-    "power_on": CMD_POWER_ON,
-    "power_off": CMD_POWER_OFF,
-    # 数字键
-    "0": CMD_0,
-    "1": CMD_1,
-    "2": CMD_2,
-    "3": CMD_3,
-    "4": CMD_4,
-    "5": CMD_5,
-    "6": CMD_6,
-    "7": CMD_7,
-    "8": CMD_8,
-    "9": CMD_9,
-}
-
-# 艾索洛播放器IP控制指令合集(TCP端口: 33080, 格式: CMD,keycode_xxx,END)
-IP_CONTROL_PORT = 33080
-DEVICE_INFO_PORT = 26047
-IP_CMD_MAP = {
-    # 电源,开关LED屏
-    "power_on": "CMD,keycode_on,END",
-    "power_off": "CMD,keycode_off,END",
-    "led_on_off": "CMD,keycode_led_off,END",
-    # 导航
-    "up": "CMD,keycode_dpad_up,END",
-    "down": "CMD,keycode_dpad_down,END",
-    "left": "CMD,keycode_dpad_left,END",
-    "right": "CMD,keycode_dpad_right,END",
-    "ok": "CMD,keycode_dpad_center,END",
-    # 系统
-    "home": "CMD,keycode_home,END",
-    "menu": "CMD,keycode_menu,END",
-    "back": "CMD,keycode_back,END",
-    "dot": "CMD,keycode_dot,END",
-    # 播放控制
-    "play": "CMD,keycode_media_play,END",
-    "pause": "CMD,keycode_media_pause,END",
-    "stop": "CMD,keycode_media_stop,END",
-    # 快进快退
-    "fwd": "CMD,keycode_scan_fwd,END",
-    "rev": "CMD,keycode_scan_rev,END",
-    # 上一章下一章/上一曲下一曲
-    "skip_rev": "CMD,keycode_skip_rev,END",
-    "skip_fwd": "CMD,keycode_skip_fwd,END",
-    "page_up": "CMD,keycode_page_up,END",
-    "page_down": "CMD,keycode_page_down,END",
-    # 音量
-    "volume_up": "CMD,keycode_volume_up,END",
-    "volume_down": "CMD,keycode_volume_down,END",
-    # 信息
-    "info": "CMD,keycode_info,END",
-    "audio": "CMD,keycode_audio,END",
-    "subtitle": "CMD,keycode_subtitle,END",
-    # 蓝光菜单
-    "guide": "CMD,keycode_guide,END",
-    # 播放功能
-    "ratio": "CMD,keycode_ratio,END",
-    # 数字键
-    "number_0": "CMD,keycode_number_0,END",
-    "number_1": "CMD,keycode_number_1,END",
-    "number_2": "CMD,keycode_number_2,END",
-    "number_3": "CMD,keycode_number_3,END",
-    "number_4": "CMD,keycode_number_4,END",
-    "number_5": "CMD,keycode_number_5,END",
-    "number_6": "CMD,keycode_number_6,END",
-    "number_7": "CMD,keycode_number_7,END",
-    "number_8": "CMD,keycode_number_8,END",
-    "number_9": "CMD,keycode_number_9,END",
-    # 彩色按键
-    "red": "CMD,keycode_program_a,END",
-    "green": "CMD,keycode_program_b,END",
-    "yellow": "CMD,keycode_program_c,END",
-    "blue": "CMD,keycode_program_d,END",
-    # 长按按键
-    "hold_left": "CMD,keycode_dpad_start_left,END",
-    "release_left": "CMD,keycode_dpad_stop_left,END",
-    "hold_right": "CMD,keycode_dpad_start_right,END",
-    "release_right": "CMD,keycode_dpad_stop_right,END",
-    # 扩展命令
-    "get_software_info": "CMD,keycode_softwareinfo,END",
-    "get_app_list": "CMD,get_appinfo,END",
-    "launch_app": "LAUNCHERAPP,com.pplive.androidxl,END",
-}
+SENDKEY_VOLUME_UP = "Key.VolumeUp"
+SENDKEY_VOLUME_DOWN = "Key.VolumeDown"
+SENDKEY_MUTE = "Key.Mute"

@@ -1,13 +1,10 @@
-"""The Eversolo Player integration."""
+"""The Eversolo Player integration - HTTP REST API."""
 
 import json
 import logging
-import re
-import socket
-import struct
-import subprocess
+from typing import Any
 
-import serial
+import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -15,184 +12,163 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import (
-    CONF_BAUDRATE,
+    API_GET_STATE,
+    API_PLAY_LAST,
+    API_PLAY_NEXT,
+    API_PLAY_OR_PAUSE,
+    API_SENDKEY_PREFIX,
     CONF_HOST,
     CONF_PORT,
+    DEFAULT_PORT,
     DOMAIN,
-    IP_CONTROL_PORT,
-    RESPONSE_HEADER,
+    SENDKEY_MUTE,
+    SENDKEY_VOLUME_DOWN,
+    SENDKEY_VOLUME_UP,
+    STATE_PAUSED,
+    STATE_PLAYING,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-# 声明集成支持的平台：MEDIA_PLAYER + SELECT
-_PLATFORMS: list[Platform] = [Platform.MEDIA_PLAYER, Platform.SELECT]
+_PLATFORMS: list[Platform] = [Platform.MEDIA_PLAYER]
 
-# 配置入口类型别名
 type EversoloPlayerConfigEntry = ConfigEntry[EversoloPlayer]
 
 
 class EversoloPlayer:
-    """Eversolo Player API，封装串口与 TCP 两种控制通路。."""
+    """艾索洛播放器 HTTP REST API 客户端.
 
-    def __init__(
-        self, port: str, baudrate: int, host: str | None = None
-    ) -> None:
-        """初始化播放器实例；host 可选，仅用于 IP 控制与设备信息查询。."""
-        self._port = port
-        self._baudrate = baudrate
-        self._host = host
-        self.mac_address: str | None = None
+    协议: HTTP REST, 默认端口 9529, 基于芝杜(Zidoo)固件
+    实测确认 (DMP-A6, fw=v1.6.40):
+    - MusicControl v2: getState, playOrPause, playNext/playLast, seekTo 有效
+    - MusicControl v1 (pause/stop) 和 v2 playMusic: 返回 200 但不改变 state
+    - ControlCenter/sendkey: 遥控器按键 (音量+/- , 静音, 方向键等)
+    所以 play()/pause()/stop() 都用 playOrPause + 先查当前 state 来判定.
+    """
+
+    def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
+        self.host = host
+        self.port = port
+        self._base_url = f"http://{host}:{port}"
+        self._session: aiohttp.ClientSession | None = None
+        self.available = False
         self.model: str | None = None
         self.sw_version: str | None = None
-        self._serial_connection: serial.Serial | None = None
-        self.available = False
+        self.mac_address: str | None = None
+        self.device_name: str | None = None
 
-    def connect(self) -> bool:
-        """建立或探活串口连接。."""
-        if self._serial_connection is not None and self._serial_connection.is_open:
-            try:
-                # 访问 in_waiting 触发实际的端口探活；若串口已死会抛异常
-                _ = self._serial_connection.in_waiting
-            except (serial.SerialException, OSError) as err:
-                _LOGGER.debug("Serial connection dead: %s", err)
-                try:
-                    self._serial_connection.close()
-                except OSError as close_err:
-                    _LOGGER.debug("Failed to close dead connection: %s", close_err)
-                self._serial_connection = None
-                self.available = False
-            else:
-                return True
+    async def _get_session(self) -> aiohttp.ClientSession:
+        """延迟创建的 aiohttp session."""
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
 
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+            self._session = None
+
+    async def _api_get(self, path: str) -> dict[str, Any] | None:
+        """发 GET 请求到艾索洛 HTTP API."""
+        url = self._base_url + path
         try:
-            self._serial_connection = serial.Serial(
-                self._port, self._baudrate, timeout=1
-            )
-        except serial.SerialException as e:
-            self._serial_connection = None
-            self.available = False
-            _LOGGER.error("Failed to connect to %s: %s", self._port, e)
-            return False
-        else:
+            session = await self._get_session()
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status != 200:
+                    _LOGGER.debug("HTTP %s GET %s", resp.status, path)
+                    return None
+                text = await resp.text()
+                if not text:
+                    return {}
+                data = json.loads(text)
+                status = data.get("status", 0)
+                if status and status != 200:
+                    msg = data.get("msg")
+                    _LOGGER.debug("API status=%s path=%s msg=%s", status, path, msg)
+                    return None
+                return data
+        except (aiohttp.ClientError, json.JSONDecodeError, TimeoutError) as err:
+            _LOGGER.debug("HTTP GET %s failed: %s", path, err)
+            return None
+
+    # ----- 公开 API -----
+
+    async def get_state(self) -> dict[str, Any] | None:
+        """获取播放状态 + 音量 + 当前曲目 + 设备信息."""
+        data = await self._api_get(API_GET_STATE)
+        if data is not None:
+            device_info = data.get("deviceInfo", {})
+            self.model = device_info.get("model")
+            self.sw_version = device_info.get("version")
+            self.device_name = device_info.get("deviceName")
+            self.mac_address = device_info.get("net_mac")
             self.available = True
-            _LOGGER.info("Connected to eversolo player on %s", self._port)
-            return True
+        return data
 
-    def send_command(self, command: bytes) -> bool:
-        """通过串口发送控制命令并校验响应帧头。."""
-        if not self.connect() or self._serial_connection is None:
+    async def play_or_pause(self) -> bool:
+        """播放/暂停切换 (唯一能改变播放状态的 v2 API)."""
+        return (await self._api_get(API_PLAY_OR_PAUSE)) is not None
+
+    async def play(self) -> bool:
+        """恢复播放.
+
+        这个固件上 playMusic 无效, 所以先查 state, 如果暂停则发 playOrPause.
+        """
+        data = await self.get_state()
+        if data is None:
             return False
+        if data.get("state") == STATE_PAUSED:
+            return await self.play_or_pause()
+        return True  # 已经在播放, 无需操作
 
-        try:
-            self._serial_connection.reset_input_buffer()
-            self._serial_connection.write(command)
-            self._serial_connection.flush()
-            _LOGGER.debug("Send command: %s", command.hex())
+    async def pause(self) -> bool:
+        """暂停.
 
-            response = self._serial_connection.read_until(b"\xD0", size=20)
-            _LOGGER.debug("Response: %s", response.hex())
-
-            if not response:
-                _LOGGER.debug("No response received")
-                return False
-            if response[0] != RESPONSE_HEADER:
-                _LOGGER.debug("Invalid response header: %s", response.hex())
-                return False
-        except (serial.SerialException, OSError) as e:
-            self.available = False
-            self._serial_connection = None
-            _LOGGER.error("Error send command: %s", e)
+        这个固件上 v1 pause 无效, 所以先查 state, 如果播放则发 playOrPause.
+        """
+        data = await self.get_state()
+        if data is None:
             return False
-        else:
-            return True
+        if data.get("state") == STATE_PLAYING:
+            return await self.play_or_pause()
+        return True  # 已经暂停, 无需操作
 
-    def send_ip_command(self, command: str) -> bool:
-        """通过 TCP 33080 发送 IP 控制命令."""
-        if self._host is None:
-            return False
-        try:
-            with socket.create_connection(
-                (self._host, IP_CONTROL_PORT), timeout=3
-            ) as sock:
-                sock.sendall(command.encode("utf-8"))
-            _LOGGER.info("IP command sent: %s", command)
-        except OSError as e:
-            _LOGGER.error("Failed to send IP command %s: %s", command, e)
-            return False
-        else:
-            return True
+    async def stop(self) -> bool:
+        """停止.
 
-    @property
-    def host(self) -> str | None:
-        """返回当前的 IP 地址配置。."""
-        return self._host
+        这个固件上 stop 命令无效, 用 pause 代替.
+        """
+        return await self.pause()
 
-    def close(self) -> None:
-        """关闭串口连接并释放资源。."""
-        if self._serial_connection is not None and self._serial_connection.is_open:
-            self._serial_connection.close()
-            _LOGGER.info("Closed connection to %s", self._port)
+    async def next_track(self) -> bool:
+        """下一首 (v2 playNext, GET 无参数, 实测有效)."""
+        return (await self._api_get(API_PLAY_NEXT)) is not None
 
-    def get_device_info(self, ip: str) -> dict | None:
-        """通过 TCP 26047 端口查询设备信息（型号、版本、MAC 等）。."""
-        try:
-            with socket.create_connection((ip, 26047), timeout=3) as sock:
-                body = json.dumps({"cmd": "getDeviceInfo"}).encode("utf-8")
-                header = struct.pack("!i", len(body))
-                sock.sendall(header + body)
-                response = b""
-                while True:
-                    chunk = sock.recv(1024)
-                    if not chunk:
-                        break
-                    response += chunk
-                    if b"}" in response:
-                        break
-        except OSError:
-            _LOGGER.exception("Failed to connect to %s for device info", ip)
-            return None
-        except (json.JSONDecodeError, struct.error):
-            _LOGGER.exception("Malformed response from %s", ip)
-            return None
+    async def previous_track(self) -> bool:
+        """上一首 (v2 playLast, GET 无参数, 实测有效)."""
+        return (await self._api_get(API_PLAY_LAST)) is not None
 
-        if len(response) < 4:
-            _LOGGER.error("Response data too short, no device info")
-            return None
-        struct.unpack("!i", response[:4])
-        playroad = response[4:]
-        data = json.loads(playroad.decode("utf-8"))
-        if data.get("status") == "success":
-            _LOGGER.debug("Device info: %s", data)
-            return data
-        return None
+    async def _sendkey(self, key: str) -> bool:
+        """发送 ControlCenter 遥控器按键 (芝杜通用接口)."""
+        path = f"{API_SENDKEY_PREFIX}?key={key}"
+        return (await self._api_get(path)) is not None
 
-    def get_mac_from_ip(self, ip: str) -> str | None:
-        """通过 ARP 获取 MAC 地址（当 TCP 查询没有返回 MAC 时的备用方案）。."""
-        try:
-            subprocess.run(
-                ["ping", "-c", "1", ip],
-                check=False,
-                capture_output=True,
-                timeout=1,
-            )
-            result = subprocess.run(
-                ["arp", "-n", ip],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=1,
-            )
-            match = re.search(
-                r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}",
-                result.stdout,
-            )
-            if match:
-                return match.group(0)
-        except (OSError, subprocess.TimeoutExpired):
-            _LOGGER.exception("Failed to get MAC for IP %s", ip)
+    async def volume_up(self) -> bool:
+        """音量+1 步 (每次 +2, 实测)."""
+        return await self._sendkey(SENDKEY_VOLUME_UP)
 
-        return None
+    async def volume_down(self) -> bool:
+        """音量-1 步 (每次 -2, 实测)."""
+        return await self._sendkey(SENDKEY_VOLUME_DOWN)
+
+    async def mute(self) -> bool:
+        """静音切换 (toggle)."""
+        return await self._sendkey(SENDKEY_MUTE)
+
+    async def test_connection(self) -> bool:
+        """探活: 拉一次 getState 确认设备在线."""
+        data = await self.get_state()
+        return data is not None
 
 
 # ---------------------------------------------------------------------------
@@ -208,39 +184,20 @@ async def async_setup_entry(
     hass.data.setdefault(DOMAIN, {})
 
     player = EversoloPlayer(
-        entry.data[CONF_PORT],
-        entry.data[CONF_BAUDRATE],
-        host=entry.data.get(CONF_HOST),
+        entry.data[CONF_HOST],
+        entry.data.get(CONF_PORT, DEFAULT_PORT),
     )
 
-    # 通过 TCP 查询设备信息（MAC、型号、版本），失败降级用 ARP
-    if player.host:
-        device_info = await hass.async_add_executor_job(
-            player.get_device_info, player.host
-        )
-        if device_info:
-            player.mac_address = device_info.get("mac")
-            player.model = device_info.get("model")
-            player.sw_version = device_info.get("version")
-            _LOGGER.info(
-                "Device info: model=%s, version=%s, mac=%s",
-                player.model,
-                player.sw_version,
-                player.mac_address,
-            )
-        else:
-            _LOGGER.debug("TCP query failed, falling back to ARP")
-            player.mac_address = await hass.async_add_executor_job(
-                player.get_mac_from_ip, player.host
-            )
-
-    # 测试串口连接；失败时抛 ConfigEntryNotReady，让 HA 自动重试
-    # （USB 转串口适配器可能在开机后才出现，直接 return False 会让集成永久失效）
-    connected = await hass.async_add_executor_job(player.connect)
+    connected = await player.test_connection()
     if not connected:
         raise ConfigEntryNotReady(
-            f"无法打开串口 {entry.data[CONF_PORT]}，请检查 USB 连接"
+            f"无法连接艾索洛播放器 http://{player.host}:{player.port},请检查 IP 和网络"
         )
+
+    _LOGGER.info(
+        "艾索洛播放器已连接: %s (%s, fw=%s)",
+        player.device_name, player.model, player.sw_version,
+    )
 
     entry.runtime_data = player
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
@@ -251,6 +208,6 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: EversoloPlayerConfigEntry
 ) -> bool:
     """Unload a config entry."""
-    player = entry.runtime_data
-    await hass.async_add_executor_job(player.close)
+    player: EversoloPlayer = entry.runtime_data
+    await player.close()
     return await hass.config_entries.async_unload_platforms(entry, _PLATFORMS)

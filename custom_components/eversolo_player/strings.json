@@ -1,32 +1,21 @@
 {
   "config": {
     "step": {
-      "discovery_port": {
-        "title": "选择串口",
-        "description": "已发现艾索洛播放器 **{name}**。请选择连接播放器的串口。",
+      "user": {
+        "title": "连接艾索洛播放器",
+        "description": "请输入艾索洛播放器的 IP 地址和 HTTP 控制端口（默认 9529）。",
         "data": {
-          "port": "串口"
-        }
-      },
-      "manual": {
-        "title": "手动配置",
-        "data": {
-          "port": "串口",
-          "baudrate": "波特率",
-          "host": "IP地址(可选)"
+          "host": "IP 地址",
+          "port": "端口"
         }
       }
     },
     "error": {
-      "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "cannot_connect_tcp": "无法连接到设备的TCP 26047端口,请检查IP地址和网络连接",
-      "no_device_found": "未找到艾索洛播放器,请检查串口连接",
+      "cannot_connect": "无法连接到设备，请检查 IP 地址、端口和网络连接",
       "unknown": "[%key:common::config_flow::error::unknown%]"
     },
     "abort": {
-      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
-      "not_eversolo_device": "发现的设备不是艾索洛播放器，已忽略",
-      "no_serial_port": "未检测到可用串口，无法接入播放器"
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     }
   }
 }
