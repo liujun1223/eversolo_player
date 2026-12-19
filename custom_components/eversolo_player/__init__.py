@@ -15,6 +15,7 @@ from .const import (
     API_GET_PLAY_QUEUE,
     API_GET_STATE,
     API_PLAY_LAST,
+    API_PLAY_MUSIC,
     API_PLAY_NEXT,
     API_PLAY_OR_PAUSE,
     API_SENDKEY_PREFIX,
@@ -22,11 +23,13 @@ from .const import (
     CONF_PORT,
     DEFAULT_PORT,
     DOMAIN,
+    PLAY_MODE_SEQUENTIAL,
+    PLAY_MUSIC_TYPE_QUEUE,
     SENDKEY_MUTE,
     SENDKEY_POWER_ON,
     SENDKEY_VOLUME_DOWN,
     SENDKEY_VOLUME_UP,
-    STATE_PAUSED,
+    STATE_LOADING,
     STATE_PLAYING,
 )
 
@@ -43,11 +46,13 @@ class EversoloPlayer:
     协议: HTTP REST, 默认端口 9529, 基于芝杜(Zidoo)固件
     实测确认 (DMP-A6, fw=v1.6.40):
     - MusicControl v2: getState, playOrPause, playNext/playLast, getPlayQueue 有效
-    - MusicControl v1 (pause/stop) 和 v2 playMusic: 返回 200 但不改变 state
+    - playMusic 用 type=0 + musicId/musicType/trackIndex 可直接点播播放队列曲目
+    - MusicControl v1 (pause/stop) 返回 200 但不改变 state
     - ControlCenter/sendkey: 遥控器按键 (音量+/- , 静音, PowerOn 等)
     """
 
     def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
+        """初始化 API 客户端."""
         self.host = host
         self.port = port
         self._base_url = f"http://{host}:{port}"
@@ -57,6 +62,8 @@ class EversoloPlayer:
         self.sw_version: str | None = None
         self.mac_address: str | None = None
         self.device_name: str | None = None
+        self.state: int | None = None
+        self.loop_mode: int | None = None
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """延迟创建的 aiohttp session."""
@@ -65,16 +72,21 @@ class EversoloPlayer:
         return self._session
 
     async def close(self) -> None:
+        """关闭 HTTP session."""
         if self._session is not None and not self._session.closed:
             await self._session.close()
             self._session = None
 
-    async def _api_get(self, path: str) -> dict[str, Any] | None:
+    async def _api_get(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         """发 GET 请求到艾索洛 HTTP API, 返回 JSON 或 None."""
         url = self._base_url + path
         try:
             session = await self._get_session()
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+            async with session.get(
+                url, params=params, timeout=aiohttp.ClientTimeout(total=5)
+            ) as resp:
                 if resp.status != 200:
                     _LOGGER.debug("HTTP %s GET %s", resp.status, path)
                     return None
@@ -90,7 +102,7 @@ class EversoloPlayer:
                     return None
                 return data
         except (aiohttp.ClientError, json.JSONDecodeError, TimeoutError) as err:
-            _LOGGER.debug("HTTP GET %s failed: %s", path, err)
+            _LOGGER.debug("HTTP GET %s params=%s failed: %s", path, params, err)
             return None
 
     # ----- 公开 API -----
@@ -104,11 +116,19 @@ class EversoloPlayer:
             self.sw_version = device_info.get("version")
             self.device_name = device_info.get("deviceName")
             self.mac_address = device_info.get("net_mac")
+            state = data.get("state")
+            self.state = state if isinstance(state, int) else None
+            loop_mode = data.get("loopModel")
+            self.loop_mode = (
+                loop_mode
+                if isinstance(loop_mode, int) and loop_mode in (0, 1, 2, 3)
+                else None
+            )
             self.available = True
         return data
 
     async def get_play_queue(
-        self, start: int = 0, count: int = 20
+        self, start: int = 0, count: int = 10
     ) -> dict[str, Any] | None:
         """获取播放队列 (支持分页).
 
@@ -120,45 +140,95 @@ class EversoloPlayer:
             {id, start, count, total, array: [{id, type, title, artist, album, duration, albumArt, ...}]}
         """
         if start == 0 and count == -1:
-            path = API_GET_PLAY_QUEUE
+            data = await self._api_get(API_GET_PLAY_QUEUE)
         else:
-            path = f"{API_GET_PLAY_QUEUE}?start={start}&count={count}"
-        data = await self._api_get(path)
+            data = await self._api_get(
+                API_GET_PLAY_QUEUE, {"start": start, "count": count}
+            )
         if data is not None and isinstance(data.get("array"), list):
             return data
         return None
 
+    async def play_queue_item(
+        self,
+        music_id: int,
+        music_type: int = 1,
+        track_index: int = -1,
+        *,
+        sort: int = 0,
+        play_mode: int | None = None,
+    ) -> bool:
+        """播放播放队列中的指定曲目 (playMusic, type=0).
+
+        参数含义见 Eversolo API 文档 "Play music from the play queue":
+        - type=0: 从播放队列点播
+        - music_id: 曲目 id (队列项的 id, 可为负数)
+        - music_type: 曲目 type (队列项的 type, 本地文件通常为 1)
+        - track_index: 曲目在队列中的 0-based 位置 (单曲选择时传该位置)
+        - sort: 排序字段 (队列项的 sort, 没有则传 0)
+        - play_mode: 0=列表循环, 1=单曲循环, 2=随机, 3=顺序;
+          不传时沿用设备当前的 loopModel, 获取不到则按顺序播放
+        """
+        if play_mode is None:
+            play_mode = (
+                self.loop_mode
+                if self.loop_mode in (0, 1, 2, 3)
+                else PLAY_MODE_SEQUENTIAL
+            )
+        params: dict[str, Any] = {
+            "type": PLAY_MUSIC_TYPE_QUEUE,
+            "id": -1,
+            "musicId": music_id,
+            "musicType": music_type,
+            "trackIndex": track_index,
+            "sort": sort,
+            "playMode": play_mode,
+            "genres": "",
+            "categories": "",
+            "artistId": "",
+            "isSkipPlay": "false",
+            "albumType": "",
+            "albumTypeId": "",
+        }
+        return (await self._api_get(API_PLAY_MUSIC, params)) is not None
+
     async def play_or_pause(self) -> bool:
-        """播放/暂停切换 (唯一能改变播放状态的 v2 API)."""
+        """播放/暂停切换."""
         return (await self._api_get(API_PLAY_OR_PAUSE)) is not None
 
-    async def play(self) -> bool:
+    async def play(self, state: int | None = None) -> bool:
         """恢复播放.
 
-        这个固件上 playMusic 无效, 所以先查 state, 如果暂停则发 playOrPause.
+        传入最近一次 getState 的 state 可避免重复请求 (降低延迟).
+        只有已经播放/加载中才无需操作, 其他情况用 playOrPause 恢复播放.
         """
-        data = await self.get_state()
-        if data is None:
-            return False
-        if data.get("state") == STATE_PAUSED:
-            return await self.play_or_pause()
-        return True  # 已经在播放, 无需操作
+        if state is None:
+            data = await self.get_state()
+            if data is None:
+                return False
+            state = data.get("state")
+        if state in (STATE_PLAYING, STATE_LOADING):
+            return True
+        return await self.play_or_pause()
 
-    async def pause(self) -> bool:
+    async def pause(self, state: int | None = None) -> bool:
         """暂停.
 
-        这个固件上 v1 pause 无效, 所以先查 state, 如果播放则发 playOrPause.
+        传入最近一次 getState 的 state 可避免重复请求 (降低延迟).
+        这个固件上 v1 pause 无效, 所以只有播放中才发 playOrPause.
         """
-        data = await self.get_state()
-        if data is None:
-            return False
-        if data.get("state") == STATE_PLAYING:
+        if state is None:
+            data = await self.get_state()
+            if data is None:
+                return False
+            state = data.get("state")
+        if state == STATE_PLAYING:
             return await self.play_or_pause()
-        return True  # 已经暂停, 无需操作
+        return True
 
-    async def stop(self) -> bool:
+    async def stop(self, state: int | None = None) -> bool:
         """停止 (这个固件上 stop 命令无效, 用 pause 代替)."""
-        return await self.pause()
+        return await self.pause(state)
 
     async def next_track(self) -> bool:
         """下一首 (v2 playNext, GET 无参数, 实测有效)."""

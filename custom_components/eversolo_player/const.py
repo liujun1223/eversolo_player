@@ -13,11 +13,15 @@ BASE_PATH_V1 = "/MusicControl"
 BASE_PATH_CONTROL_CENTER = "/ControlCenter/RemoteControl/sendkey"
 
 # 播放状态 state 值 (从 getState 返回)
-# 0 = 加载/切歌中, 1 = 停止, 3 = 暂停, 4 = 播放
-STATE_PLAYING = 4
-STATE_PAUSED = 3
+# 实测 DMP-A6 fw=v1.6.40 与官方文档示例: 3 = 播放 (position 递增), 4 = 暂停
+# 0 = 加载/切歌中, 1 = 停止
+STATE_PLAYING = 3
+STATE_PAUSED = 4
 STATE_STOPPED = 1
 STATE_LOADING = 0
+
+# 播放队列每页条数 (Home Assistant 媒体浏览器分页)
+PLAYLIST_PAGE_SIZE = 10
 
 # ----- MusicControl API -----
 
@@ -26,21 +30,26 @@ API_GET_STATE = f"{BASE_PATH_V2}/getState"
 API_GET_VOLUME = f"{BASE_PATH_V2}/getVolume"
 
 # 播放控制 (实测有效, DMP-A6 fw=v1.6.40)
-API_PLAY_OR_PAUSE = f"{BASE_PATH_V2}/playOrPause"  # 唯一能改变播放状态的 API (toggle)
+API_PLAY_OR_PAUSE = f"{BASE_PATH_V2}/playOrPause"  # 播放/暂停切换 (toggle)
 API_PLAY_NEXT = f"{BASE_PATH_V2}/playNext"         # 切下一首 (GET 无参数)
 API_PLAY_LAST = f"{BASE_PATH_V2}/playLast"         # 切上一首 (GET 无参数)
 API_SEEK_TO = f"{BASE_PATH_V2}/seekTo"              # 跳转 (参数不校验)
 
 # 播放列表 / 搜索 (实测有效)
 API_GET_PLAY_QUEUE = f"{BASE_PATH_V2}/getPlayQueue"  # 返回当前播放队列 array
+API_PLAY_MUSIC = f"{BASE_PATH_V2}/playMusic"         # 从播放队列点播 (type=0)
 API_SEARCH_MUSIC = f"{BASE_PATH_V2}/searchMusicV2"    # 搜索音乐
 API_SEARCH_ARTIST = f"{BASE_PATH_V2}/searchArtistV2"
 API_SEARCH_ALBUM = f"{BASE_PATH_V2}/searchAlbumV2"
 
+# playMusic 的 type 参数: 0 = 播放队列 (1=收藏, 2=全部歌曲, ... 见 API 文档)
+PLAY_MUSIC_TYPE_QUEUE = 0
+# playMusic 的 playMode 参数: 0=列表循环, 1=单曲循环, 2=随机, 3=顺序播放
+PLAY_MODE_SEQUENTIAL = 3
+
 # 以下 API 在当前固件上返回 status=200 但不改变播放状态, 不使用
 # API_PAUSE = f"{BASE_PATH_V1}/pause"           # v1 pause 无效
 # API_STOP = f"{BASE_PATH_V1}/stop"             # v1 stop 无效
-# API_PLAY_MUSIC = f"{BASE_PATH_V2}/playMusic"  # v2 playMusic 无效
 
 # ----- ControlCenter sendkey API (芝杜通用) -----
 API_SENDKEY_PREFIX = BASE_PATH_CONTROL_CENTER

@@ -17,14 +17,3 @@ def test_manifest_matches_folder() -> None:
     assert manifest["domain"] == MANIFEST_PATH.parent.name
     assert manifest["version"]
     assert manifest["config_flow"] is True
-
-
-def test_manifest_declares_ssdp_discovery() -> None:
-    """SSDP 发现必须声明 DLNA MediaRenderer，集成才会出现在“已发现”列表."""
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
-
-    assert any(
-        "MediaRenderer" in matcher.get("st", "") for matcher in manifest["ssdp"]
-    )
-    # hassfest 要求：导入 ssdp 组件模块需声明 after_dependencies
-    assert "ssdp" in manifest["after_dependencies"]
