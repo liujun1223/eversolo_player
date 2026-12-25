@@ -898,7 +898,7 @@ def test_poll_auto_exports_and_updates_playlist_folder(
         assert attrs["active_queue"] == document["playlist_id"]
         assert attrs["playlist_uri"] == "eversolo://queue"
         assert attrs["playlist_name"] == "Eversolo Queue"
-        assert document["playlist_id"].startswith("eversolo-")
+        assert document["playlist_id"].startswith("aiks-eversolo-")
 
         # Same queue/playing state: no repeated write.
         await entity._async_poll_state()

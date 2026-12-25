@@ -13,6 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 from custom_components.eversolo_player.playlist_export import (
     build_playlist_document,
     build_track_attributes,
+    playlist_identifier,
     render_kv,
     safe_filename,
     track_content_id,
@@ -100,6 +101,18 @@ def test_track_content_id_matches_media_browser() -> None:
     )
 
 
+def test_playlist_identifier_has_aiks_prefix() -> None:
+    """Both MAC and device-name fallback identifiers start with aiks-."""
+    with_mac = playlist_identifier(
+        _state(), {"id": 0}
+    )
+    assert with_mac == "aiks-eversolo-800a805cffb3-queue-0"
+    fallback = playlist_identifier(
+        {"deviceInfo": {"deviceName": "My Player"}}, {"id": 3}
+    )
+    assert fallback == "aiks-eversolo-my_player-queue-3"
+
+
 def test_build_track_attributes_matches_ha_field_names() -> None:
     """Each track exposes screenshot-style media_* attributes."""
     state = _state()
@@ -118,8 +131,8 @@ def test_build_track_attributes_matches_ha_field_names() -> None:
     assert attrs["music_type"] == 3
     assert attrs["source"] == "Eversolo Queue"
     assert attrs["app_id"] == "eversolo_player"
-    assert attrs["active_queue"] == "eversolo-800a805cffb3-queue-0"
-    assert attrs["playlist_id"] == "eversolo-800a805cffb3-queue-0"
+    assert attrs["active_queue"] == "aiks-eversolo-800a805cffb3-queue-0"
+    assert attrs["playlist_id"] == "aiks-eversolo-800a805cffb3-queue-0"
     assert attrs["playlist_uri"] == "eversolo://queue"
 
     first = build_track_attributes(queue["array"][0], 0, state, "now")  # type: ignore[index]
@@ -147,7 +160,7 @@ def test_build_document_marks_active_track_and_playback() -> None:
         "eversolo://track/-2065022334?type=3&index=1&sort=0"
     )
     assert document["playback"]["volume_level"] == 0.82
-    assert document["playlist_id"] == "eversolo-800a805cffb3-queue-0"
+    assert document["playlist_id"] == "aiks-eversolo-800a805cffb3-queue-0"
     assert document["active_queue"] == document["playlist_id"]
     assert document["playlist_uri"] == "eversolo://queue"
     assert document["playback"]["source"] == "Eversolo Queue"
@@ -216,10 +229,10 @@ def test_write_export_creates_all_files_and_cleans_stale_tracks(
     )
     current_state_text = (directory / "current_state.txt").read_text(encoding="utf-8")
     assert "source: Eversolo Queue" in current_state_text
-    assert "active_queue: eversolo-800a805cffb3-queue-0" in current_state_text
+    assert "active_queue: aiks-eversolo-800a805cffb3-queue-0" in current_state_text
     assert "playlist_uri: eversolo://queue" in current_state_text
     track_text = (directory / "tracks" / "002 水中花.txt").read_text(encoding="utf-8")
-    assert "playlist_id: eversolo-800a805cffb3-queue-0" in track_text
+    assert "playlist_id: aiks-eversolo-800a805cffb3-queue-0" in track_text
     assert "app_id: eversolo_player" in track_text
 
     # The queue shrinks; old per-track files must disappear with it.

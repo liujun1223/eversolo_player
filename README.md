@@ -80,8 +80,8 @@
 
 `playlist.json` 顶层和 `current_state.txt` 还会包含播放列表标识：
 
-- `playlist_id` / `active_queue`：由有线网卡 MAC + 队列 id 组成的稳定标识，
-  例如 `eversolo-800a805cffb3-queue-0`
+- `playlist_id` / `active_queue`：由 `aiks-` 前缀 + 有线网卡 MAC + 队列 id
+  组成的稳定标识，例如 `aiks-eversolo-800a805cffb3-queue-0`
 - `playlist_uri`：`eversolo://queue`
 - `playlist_name` / `source`：`Eversolo Queue`
 - `app_id`：`eversolo_player`
@@ -97,7 +97,7 @@
 - `playlist_updated_at`：最近一次导出时间（UTC）
 - `playlist_total`：播放列表曲目总数
 - `playlist_active_index`：当前曲目在队列中的索引（0-based，无匹配时为空）
-- `playlist_id` / `active_queue`：播放列表标识，如 `eversolo-800a805cffb3-queue-0`
+- `playlist_id` / `active_queue`：播放列表标识，如 `aiks-eversolo-800a805cffb3-queue-0`
 - `playlist_uri`：播放列表 URI `eversolo://queue`
 - `playlist_name`：`Eversolo Queue`
 - `source`：`Eversolo Queue`

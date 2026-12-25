@@ -21,6 +21,7 @@ STATE_NAMES = {
 PLAYLIST_SOURCE = "Eversolo Queue"
 PLAYLIST_APP_ID = "eversolo_player"
 PLAYLIST_URI = "eversolo://queue"
+PLAYLIST_ID_PREFIX = "aiks"
 
 
 def playlist_identifier(state: dict[str, Any], queue: dict[str, Any]) -> str:
@@ -36,10 +37,10 @@ def playlist_identifier(state: dict[str, Any], queue: dict[str, Any]) -> str:
     if queue_id is None:
         queue_id = 0
     if mac:
-        return f"eversolo-{mac}-queue-{queue_id}"
+        return f"{PLAYLIST_ID_PREFIX}-eversolo-{mac}-queue-{queue_id}"
     name = str(device.get("deviceName") or "player").lower()
     safe_name = re.sub(r"[^a-z0-9]+", "_", name).strip("_") or "player"
-    return f"eversolo-{safe_name}-queue-{queue_id}"
+    return f"{PLAYLIST_ID_PREFIX}-eversolo-{safe_name}-queue-{queue_id}"
 
 
 def track_content_id(track: dict[str, Any], index: int) -> str:
