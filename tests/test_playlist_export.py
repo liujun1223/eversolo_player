@@ -101,16 +101,16 @@ def test_track_content_id_matches_media_browser() -> None:
     )
 
 
-def test_playlist_identifier_has_aiks_prefix() -> None:
-    """Both MAC and device-name fallback identifiers start with aiks-."""
+def test_playlist_identifier_has_no_aiks_prefix() -> None:
+    """The aiks prefix was reverted; the identifier is just eversolo-..."""
     with_mac = playlist_identifier(
         _state(), {"id": 0}
     )
-    assert with_mac == "aiks-eversolo-800a805cffb3-queue-0"
+    assert with_mac == "eversolo-800a805cffb3-queue-0"
     fallback = playlist_identifier(
         {"deviceInfo": {"deviceName": "My Player"}}, {"id": 3}
     )
-    assert fallback == "aiks-eversolo-my_player-queue-3"
+    assert fallback == "eversolo-my_player-queue-3"
 
 
 def test_build_track_attributes_matches_ha_field_names() -> None:
@@ -131,8 +131,9 @@ def test_build_track_attributes_matches_ha_field_names() -> None:
     assert attrs["music_type"] == 3
     assert attrs["source"] == "Eversolo Queue"
     assert attrs["app_id"] == "eversolo_player"
-    assert attrs["active_queue"] == "aiks-eversolo-800a805cffb3-queue-0"
-    assert attrs["playlist_id"] == "aiks-eversolo-800a805cffb3-queue-0"
+    assert attrs["integration_id"] == "AIKS"
+    assert attrs["active_queue"] == "eversolo-800a805cffb3-queue-0"
+    assert attrs["playlist_id"] == "eversolo-800a805cffb3-queue-0"
     assert attrs["playlist_uri"] == "eversolo://queue"
 
     first = build_track_attributes(queue["array"][0], 0, state, "now")  # type: ignore[index]
@@ -160,16 +161,19 @@ def test_build_document_marks_active_track_and_playback() -> None:
         "eversolo://track/-2065022334?type=3&index=1&sort=0"
     )
     assert document["playback"]["volume_level"] == 0.82
-    assert document["playlist_id"] == "aiks-eversolo-800a805cffb3-queue-0"
+    assert document["playlist_id"] == "eversolo-800a805cffb3-queue-0"
+    assert document["integration_id"] == "AIKS"
     assert document["active_queue"] == document["playlist_id"]
     assert document["playlist_uri"] == "eversolo://queue"
     assert document["playback"]["source"] == "Eversolo Queue"
     assert document["playback"]["app_id"] == "eversolo_player"
+    assert document["playback"]["integration_id"] == "AIKS"
     assert document["playback"]["active_queue"] == document["playlist_id"]
     assert [item["active"] for item in document["items"]] == [False, True, False]
     assert all(
         item["playlist_id"] == document["playlist_id"] for item in document["items"]
     )
+    assert all(item["integration_id"] == "AIKS" for item in document["items"])
     assert len(document["raw_queue"]["array"]) == 3
 
 
@@ -229,11 +233,13 @@ def test_write_export_creates_all_files_and_cleans_stale_tracks(
     )
     current_state_text = (directory / "current_state.txt").read_text(encoding="utf-8")
     assert "source: Eversolo Queue" in current_state_text
-    assert "active_queue: aiks-eversolo-800a805cffb3-queue-0" in current_state_text
+    assert "active_queue: eversolo-800a805cffb3-queue-0" in current_state_text
+    assert "integration_id: AIKS" in current_state_text
     assert "playlist_uri: eversolo://queue" in current_state_text
     track_text = (directory / "tracks" / "002 水中花.txt").read_text(encoding="utf-8")
-    assert "playlist_id: aiks-eversolo-800a805cffb3-queue-0" in track_text
+    assert "playlist_id: eversolo-800a805cffb3-queue-0" in track_text
     assert "app_id: eversolo_player" in track_text
+    assert "integration_id: AIKS" in track_text
 
     # The queue shrinks; old per-track files must disappear with it.
     write_playlist_export(directory, _state(), _queue(1))

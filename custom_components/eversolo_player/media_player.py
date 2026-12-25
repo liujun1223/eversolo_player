@@ -36,7 +36,7 @@ from .const import (
     STATE_PLAYING,
     STATE_STOPPED,
 )
-from .playlist_export import write_playlist_export
+from .playlist_export import INTEGRATION_ID, write_playlist_export
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -588,6 +588,7 @@ class EversoloMediaPlayer(MediaPlayerEntity):
             "playlist_path": str(export_dir / "playlist.json"),
             "source": "Eversolo Queue",
             "app_id": "eversolo_player",
+            "integration_id": INTEGRATION_ID,
             "playlist_uri": "eversolo://queue",
         }
         attrs.update(self._playlist_export_meta)

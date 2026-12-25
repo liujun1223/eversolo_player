@@ -21,7 +21,7 @@ STATE_NAMES = {
 PLAYLIST_SOURCE = "Eversolo Queue"
 PLAYLIST_APP_ID = "eversolo_player"
 PLAYLIST_URI = "eversolo://queue"
-PLAYLIST_ID_PREFIX = "aiks"
+INTEGRATION_ID = "AIKS"
 
 
 def playlist_identifier(state: dict[str, Any], queue: dict[str, Any]) -> str:
@@ -37,10 +37,10 @@ def playlist_identifier(state: dict[str, Any], queue: dict[str, Any]) -> str:
     if queue_id is None:
         queue_id = 0
     if mac:
-        return f"{PLAYLIST_ID_PREFIX}-eversolo-{mac}-queue-{queue_id}"
+        return f"eversolo-{mac}-queue-{queue_id}"
     name = str(device.get("deviceName") or "player").lower()
     safe_name = re.sub(r"[^a-z0-9]+", "_", name).strip("_") or "player"
-    return f"{PLAYLIST_ID_PREFIX}-eversolo-{safe_name}-queue-{queue_id}"
+    return f"eversolo-{safe_name}-queue-{queue_id}"
 
 
 def track_content_id(track: dict[str, Any], index: int) -> str:
@@ -137,6 +137,7 @@ def build_track_attributes(
         "is_mqa": track.get("isMQA"),
         "source": PLAYLIST_SOURCE,
         "app_id": PLAYLIST_APP_ID,
+        "integration_id": INTEGRATION_ID,
         "active_queue": playlist_id,
         "playlist_id": playlist_id,
         "playlist_uri": PLAYLIST_URI,
@@ -162,6 +163,7 @@ def build_current_state(
         "shuffle": loop_model == 2,
         "repeat": "one" if loop_model == 1 else "all" if loop_model == 0 else "off",
         "app_id": "eversolo_player",
+        "integration_id": INTEGRATION_ID,
         "loop_model": loop_model,
     }
     if active_attrs is not None:
@@ -227,6 +229,7 @@ def build_playlist_document(
         {
             "source": PLAYLIST_SOURCE,
             "app_id": PLAYLIST_APP_ID,
+            "integration_id": INTEGRATION_ID,
             "active_queue": playlist_id,
             "playlist_id": playlist_id,
             "playlist_uri": PLAYLIST_URI,
@@ -235,6 +238,7 @@ def build_playlist_document(
     )
     return {
         "source": "eversolo_player",
+        "integration_id": INTEGRATION_ID,
         "exported_at": exported_at,
         "playlist_id": playlist_id,
         "active_queue": playlist_id,
